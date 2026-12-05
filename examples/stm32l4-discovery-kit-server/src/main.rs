@@ -1,0 +1,101 @@
+#![no_std]
+#![no_main]
+
+use embassy_stm32::{
+    bind_interrupts, dma,
+    exti::{self, ExtiInput},
+    gpio::{Level, Output, Pull, Speed},
+    mode::Async,
+    peripherals::{DMA2_CH1, DMA2_CH2},
+    spi,
+    time::Hertz,
+};
+use defmt::info;
+use embassy_time::Duration;
+use embedded_io_async::{Read, Write};
+
+
+
+use es_wifi_driver::*;
+use static_cell::StaticCell;
+
+use defmt_rtt as _;
+use panic_probe as _;
+
+bind_interrupts!(struct Irqs {
+    DMA2_CHANNEL1 => dma::InterruptHandler<DMA2_CH1>;
+    DMA2_CHANNEL2 => dma::InterruptHandler<DMA2_CH2>;
+    EXTI1 => exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI1>;
+});
+
+// Makes it simpler to use the type:
+type SPI = spi::Spi<'static, Async, spi::mode::Master>;
+pub type WifiWake = Output<'static>;
+pub type WifiReset = Output<'static>;
+pub type WifiCs = Output<'static>;
+pub type WifiReady = ExtiInput<'static, Async>;
+pub type WifiAdapter = EsWifi<SPI, WifiCs, WifiReset, WifiWake, WifiReady>;
+
+#[embassy_executor::main]
+async fn main(spawner: embassy_executor::Spawner) {
+    let p = embassy_stm32::init(Default::default());
+    let mut spi_config = spi::Config::default();
+    spi_config.frequency = Hertz(4_000_000);
+    let spi = spi::Spi::new(
+        p.SPI3,
+        p.PC10,
+        p.PC12,
+        p.PC11,
+        p.DMA2_CH2,
+        p.DMA2_CH1,
+        Irqs,
+        spi_config,
+    );
+
+    let _boot = Output::new(p.PB12, Level::Low, Speed::VeryHigh);
+    let wake = Output::new(p.PB13, Level::Low, Speed::VeryHigh);
+    let reset = Output::new(p.PE8, Level::Low, Speed::VeryHigh);
+    let cs = Output::new(p.PE0, Level::High, Speed::VeryHigh);
+    let ready = ExtiInput::new(p.PE1, p.EXTI1, Pull::Up, Irqs);
+
+    let adapter = WifiAdapter::new(spi, cs, reset, wake, ready);
+    static NETWORK: StaticCell<WifiAdapter> = StaticCell::new();
+    let network = NETWORK.init(adapter);
+
+    spawner.spawn(network_task(network).unwrap());
+
+    let port: u16 = env!("LISTEN_PORT").parse().unwrap();
+    loop {
+        // The server stops when the listener is dropped.
+        let mut listener = network.listen(port).await.unwrap();
+        info!("Listening on port {}", port);
+        loop {
+            match listener.accept(Duration::from_secs(60)).await {
+                Ok((mut socket, peer)) => {
+                    info!("Client connected: {}", defmt::Debug2Format(&peer));
+                    let mut buf = [0; 256];
+                    // The read fails when the client has gone.
+                    while let Ok(n) = socket.read(&mut buf).await {
+                        if socket.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                    info!("Client disconnected");
+                }
+                Err(SocketError::Timeout) => {}
+                Err(_) => {
+                    info!("Server lost, listening again");
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#[embassy_executor::task]
+async fn network_task(adapter: &'static WifiAdapter) {
+    loop {
+        // Set the values in the .env file. See .env.example.
+        let _ = adapter.run(env!("WIFI_SSID"), env!("WIFI_PSK")).await;
+    }
+}
