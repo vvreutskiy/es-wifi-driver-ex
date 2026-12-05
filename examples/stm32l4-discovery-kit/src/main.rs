@@ -11,6 +11,7 @@ use embassy_stm32::{
     time::Hertz,
 };
 use embassy_time::{Duration, Timer};
+use core::net::SocketAddr;
 use embedded_io_async::{Read, Write};
 use embedded_nal_async::TcpConnect;
 use es_wifi_driver::*;
@@ -18,6 +19,9 @@ use static_cell::StaticCell;
 
 use defmt_rtt as _;
 use panic_probe as _;
+
+// The text to send, from the MESSAGE variable in .env.
+const MESSAGE: &[u8] = env!("MESSAGE").as_bytes();
 
 bind_interrupts!(struct Irqs {
     DMA2_CHANNEL1 => dma::InterruptHandler<DMA2_CH1>;
@@ -64,23 +68,25 @@ async fn main(spawner: embassy_executor::Spawner) {
     // The adapter must join the network before the first connect.
     Timer::after(Duration::from_secs(40)).await;
 
+    let target = SocketAddr::new(
+        env!("TARGET_HOST").parse().unwrap(),
+        env!("TARGET_PORT").parse().unwrap(),
+    );
+
     loop {
-        let mut connection = network
-            .connect("192.168.1.2:8088".parse().unwrap())
-            .await
-            .unwrap();
-        connection.write(b"ping").await.unwrap();
-        let mut rx = [0; 4];
+        let mut connection = network.connect(target).await.unwrap();
+        connection.write(MESSAGE).await.unwrap();
+        let mut rx = [0; 256];
         let l = connection.read(&mut rx[..]).await.unwrap();
-        assert_eq!(4, l);
-        Timer::after(Duration::from_secs(1)).await;
+        assert_eq!(MESSAGE.len(), l);
+        Timer::after(Duration::from_secs(40)).await;
     }
 }
 
 #[embassy_executor::task]
 async fn network_task(adapter: &'static WifiAdapter) {
     loop {
-        // Set WIFI_SSID and WIFI_PSK in the environment when you build.
+        // Set the values in the .env file. See .env.example.
         let _ = adapter.run(env!("WIFI_SSID"), env!("WIFI_PSK")).await;
     }
 }
