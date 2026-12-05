@@ -66,6 +66,20 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     spawner.spawn(network_task(network).unwrap());
 
+    match network.app_info().await {
+        Ok(info) => info!(
+            "Module: {} {} (api {}, stack {}, rtos {}) {} Hz, {}",
+            info.product_id.as_str(),
+            info.firmware.as_str(),
+            info.api.as_str(),
+            info.stack.as_str(),
+            info.rtos.as_str(),
+            info.cpu_clock_hz,
+            info.product_name.as_str()
+        ),
+        Err(e) => warn!("Cannot read the module information: {:?}", e),
+    }
+
     let target = SocketAddr::new(
         env!("TARGET_HOST").parse().unwrap(),
         env!("TARGET_PORT").parse().unwrap(),

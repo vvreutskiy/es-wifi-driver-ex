@@ -64,6 +64,20 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     spawner.spawn(network_task(network).unwrap());
 
+    match network.app_info().await {
+        Ok(info) => info!(
+            "Module: {} {} (api {}, stack {}, rtos {}) {} Hz, {}",
+            info.product_id.as_str(),
+            info.firmware.as_str(),
+            info.api.as_str(),
+            info.stack.as_str(),
+            info.rtos.as_str(),
+            info.cpu_clock_hz,
+            info.product_name.as_str()
+        ),
+        Err(e) => warn!("Cannot read the module information: {:?}", e),
+    }
+
     let port: u16 = env!("LISTEN_PORT").parse().unwrap();
     loop {
         // The server stops when the listener is dropped.
