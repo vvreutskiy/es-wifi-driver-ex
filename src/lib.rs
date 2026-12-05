@@ -10,6 +10,7 @@ use socket_pool::SocketPool;
 use embedded_hal::digital::{InputPin, OutputPin};
 
 use {
+    core::cell::Cell,
     core::fmt::{Debug, Write as FmtWrite},
     core::net::{IpAddr, SocketAddr},
     embassy_sync::{
@@ -775,6 +776,8 @@ where
 {
     adapter: LocalMutex<DriverState<SPI, CS, RESET, WAKEUP, READY>>,
     control: Channel<DriverMutex, Control, 4>,
+    /// Bit n is set when the server on socket n has been dropped and not yet stopped.
+    stop_pending: Cell<u8>,
 }
 
 impl<SPI, CS, RESET, WAKEUP, READY> EsWifi<SPI, CS, RESET, WAKEUP, READY>
@@ -791,6 +794,20 @@ where
         Self {
             adapter: LocalMutex::new(state, true),
             control: Channel::new(),
+            stop_pending: Cell::new(0),
+        }
+    }
+
+    /// Stop the servers whose listener was dropped. A new `listen` must run it first,
+    /// because the module has one server task and the old one would block the new one.
+    async fn stop_servers(&self, adapter: &mut DriverState<SPI, CS, RESET, WAKEUP, READY>) {
+        for handle in 0..4u8 {
+            if self.stop_pending.get() & (1 << handle) != 0 {
+                self.stop_pending
+                    .set(self.stop_pending.get() & !(1 << handle));
+                // One attempt: the module frees the listener on its own at the next reset.
+                let _ = with_timeout(Duration::from_secs(10), adapter.stop_server(handle)).await;
+            }
         }
     }
 
@@ -826,10 +843,9 @@ where
         self.reset(ssid, psk).await?;
         loop {
             match self.control.receive().await {
-                Control::StopServer(id) => {
+                Control::StopServer => {
                     let mut adapter = self.adapter.lock().await;
-                    // One attempt: the module frees the listener on its own at the next reset.
-                    let _ = with_timeout(Duration::from_secs(10), adapter.stop_server(id)).await;
+                    self.stop_servers(&mut adapter).await;
                 }
                 Control::Close(id) => {
                     let mut retries = 3;
@@ -1028,7 +1044,8 @@ where
     WAKEUP: OutputPin,
     READY: InputPin + Wait,
 {
-    /// Start a TCP server on `port`. The module serves one client at a time.
+    /// Start a TCP server on `port`. The module serves one client at a time. A second client
+    /// connects, but it waits until the first client is gone.
     ///
     /// Waits until `run` has joined the network. Wrap the call in `with_timeout` to limit that wait.
     pub async fn listen(
@@ -1039,6 +1056,7 @@ where
             {
                 let mut adapter = self.adapter.lock().await;
                 if adapter.joined {
+                    self.stop_servers(&mut adapter).await;
                     let handle = adapter.socket().await?;
                     if let Err(e) = adapter.listen(handle, port).await {
                         // Open -> HalfClosed -> Closed
@@ -1140,13 +1158,16 @@ where
     READY: InputPin + Wait + 'a,
 {
     fn drop(&mut self) {
-        let _ = self.control.try_send(Control::StopServer(self.handle));
+        self.adapter
+            .stop_pending
+            .set(self.adapter.stop_pending.get() | 1 << self.handle);
+        let _ = self.control.try_send(Control::StopServer);
     }
 }
 
 enum Control {
     Close(u8),
-    StopServer(u8),
+    StopServer,
 }
 
 impl core::fmt::Display for SocketError {
