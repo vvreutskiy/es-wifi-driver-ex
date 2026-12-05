@@ -104,7 +104,7 @@ macro_rules! panic {
 }
 
 macro_rules! trace {
-    ($s:literal $(, $x:expr)* $(,)?) => {
+    ($s:literal $(, $x:expr_2021)* $(,)?) => {
         {
             #[cfg(feature = "log")]
             ::log::trace!($s $(, $x)*);
@@ -117,7 +117,7 @@ macro_rules! trace {
 }
 
 macro_rules! debug {
-    ($s:literal $(, $x:expr)* $(,)?) => {
+    ($s:literal $(, $x:expr_2021)* $(,)?) => {
         {
             #[cfg(feature = "log")]
             ::log::debug!($s $(, $x)*);
@@ -130,7 +130,7 @@ macro_rules! debug {
 }
 
 macro_rules! info {
-    ($s:literal $(, $x:expr)* $(,)?) => {
+    ($s:literal $(, $x:expr_2021)* $(,)?) => {
         {
             #[cfg(feature = "log")]
             ::log::info!($s $(, $x)*);
@@ -143,7 +143,7 @@ macro_rules! info {
 }
 
 macro_rules! warn {
-    ($s:literal $(, $x:expr)* $(,)?) => {
+    ($s:literal $(, $x:expr_2021)* $(,)?) => {
         {
             #[cfg(feature = "log")]
             ::log::warn!($s $(, $x)*);
@@ -156,7 +156,7 @@ macro_rules! warn {
 }
 
 macro_rules! error {
-    ($s:literal $(, $x:expr)* $(,)?) => {
+    ($s:literal $(, $x:expr_2021)* $(,)?) => {
         {
             #[cfg(feature = "log")]
             ::log::error!($s $(, $x)*);
@@ -177,7 +177,7 @@ macro_rules! unwrap {
 
 #[cfg(not(feature = "defmt"))]
 macro_rules! unwrap {
-    ($arg:expr) => {
+    ($arg:expr_2021) => {
         match $crate::fmt::Try::into_result($arg) {
             ::core::result::Result::Ok(t) => t,
             ::core::result::Result::Err(e) => {
@@ -185,7 +185,7 @@ macro_rules! unwrap {
             }
         }
     };
-    ($arg:expr, $($msg:expr),+ $(,)? ) => {
+    ($arg:expr_2021, $($msg:expr_2021),+ $(,)? ) => {
         match $crate::fmt::Try::into_result($arg) {
             ::core::result::Result::Ok(t) => t,
             ::core::result::Result::Err(e) => {
