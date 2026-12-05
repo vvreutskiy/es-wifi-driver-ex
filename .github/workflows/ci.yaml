@@ -15,6 +15,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check line endings
+        run: |
+          if grep -rlI --include='*.rs' --include='*.toml' --include='*.md' -P '\x0D' . --exclude-dir=target --exclude-dir=.git; then
+            echo 'CR found in the files above'; exit 1
+          fi
+
       - name: Build and test
         run: cargo test
 
