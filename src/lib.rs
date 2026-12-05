@@ -641,7 +641,10 @@ where
             match result {
                 Ok(len) => {
                     pos += len;
-                    if len == 0 || pos == buf.len() {
+                    // Return as soon as some data arrived. A further read would wait for the
+                    // module read timeout (R2, 5 s by default). An empty read means "no data yet",
+                    // so keep waiting: Ok(0) would mean end of stream.
+                    if pos > 0 {
                         return Ok(pos);
                     }
                 }
