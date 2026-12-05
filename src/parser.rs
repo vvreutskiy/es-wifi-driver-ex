@@ -1,13 +1,13 @@
 use nom::{
+    IResult, Parser,
     branch::alt,
     bytes::complete::{tag, take_until},
     character::complete::char,
     character::streaming::{crlf, digit1},
     error::ErrorKind,
-    IResult, Parser,
 };
 
-use core::net::{IpAddr, Ipv4Addr};
+use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 fn ok(i: &[u8]) -> IResult<&[u8], &[u8]> {
     tag(&b"OK\r\n"[..]).parse(i)
@@ -232,8 +232,62 @@ pub(crate) fn atoi_usize(digits: &[u8]) -> Option<usize> {
     Some(num)
 }
 
+/// A command reply is good when it ends with the OK prompt and has no error. The module can put
+/// status text, such as "[TCP SVR] Waiting on connection ...", before the OK.
+pub(crate) fn command_ok(reply: &[u8]) -> bool {
+    reply.ends_with(b"\r\nOK\r\n> ") && !reply.windows(5).any(|w| w == b"ERROR")
+}
+
+/// Parse the reply of `P?` and return the address of the client, when one is connected.
+///
+/// Idle:      `\r\n0,0.0.0.0,8080,0.0.0.0,0,1,0,...\r\nOK\r\n> `
+/// Connected: `\r\n0,192.168.100.101,8080,0.0.0.0,54885,1,0,...\r\nOK\r\n> `
+/// The fields are: transport, remote IP, local port, client IP, remote port, ...
+pub(crate) fn p_status(reply: &[u8]) -> Option<SocketAddr> {
+    let line = reply.strip_prefix(b"\r\n")?;
+    let line = &line[..line.windows(2).position(|w| w == b"\r\n")?];
+    let mut fields = line.split(|b| *b == b',').skip(1);
+    let ip: Ipv4Addr = core::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
+    let port: u16 = core::str::from_utf8(fields.nth(2)?).ok()?.parse().ok()?;
+    if ip.is_unspecified() {
+        None
+    } else {
+        Some(SocketAddr::new(IpAddr::V4(ip), port))
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    // The replies below were captured from a B-L475E-IOT01A board (firmware C3.5.2.5).
+    #[test]
+    fn test_p_status_idle() {
+        let reply = b"\r\n0,0.0.0.0,8080,0.0.0.0,0,1,0,1,1,0,1,3000\r\nOK\r\n> ";
+        assert_eq!(super::p_status(reply), None);
+    }
+
+    #[test]
+    fn test_p_status_connected() {
+        let reply = b"\r\n0,192.168.100.101,8080,0.0.0.0,54885,1,0,1,1,0,1,3000\r\nOK\r\n> ";
+        let peer = super::p_status(reply).unwrap();
+        assert_eq!(peer.to_string(), "192.168.100.101:54885");
+    }
+
+    #[test]
+    fn test_p_status_malformed() {
+        assert_eq!(super::p_status(b"\r\nERROR\r\n> "), None);
+        assert_eq!(super::p_status(b""), None);
+    }
+
+    #[test]
+    fn test_command_ok() {
+        assert!(super::command_ok(b"\r\n\r\nOK\r\n> "));
+        assert!(super::command_ok(
+            b"\r\n[TCP TSK] Multi-Accept Setup\r\n[TCP SVR] Waiting on connection ...\r\nOK\r\n> "
+        ));
+        assert!(!super::command_ok(b"\r\n-1\r\nERROR\r\n> "));
+        assert!(!super::command_ok(b"\r\n\r\nOK"));
+    }
     #[test]
     fn test_response_parser_eagerness() {
         let payload = &[

@@ -41,6 +41,12 @@ pub enum SocketError {
     CloseError,
     /// Attempting to use closed socket
     SocketClosed,
+    /// Error starting the TCP server
+    ListenError,
+    /// The server is not listening any more, for example after an adapter reset
+    AcceptError,
+    /// Timeout waiting for a client
+    Timeout,
 }
 
 /// WiFi join errors
@@ -122,6 +128,8 @@ where
     wakeup: WAKEUP,
     ready: READY,
     socket_pool: SocketPool,
+    joined: bool,
+    generation: u32,
 }
 
 impl<SPI, CS, RESET, WAKEUP, READY> DriverState<SPI, CS, RESET, WAKEUP, READY>
@@ -141,6 +149,8 @@ where
             wakeup,
             ready,
             socket_pool: SocketPool::new(),
+            joined: false,
+            generation: 0,
         }
     }
 
@@ -170,6 +180,9 @@ where
         &mut self,
     ) -> Result<(), Error<SPI::Error, CS::Error, RESET::Error, READY::Error>> {
         info!("Starting eS-WiFi adapter!");
+        // A reset drops the WiFi connection and every listening socket.
+        self.joined = false;
+        self.generation = self.generation.wrapping_add(1);
 
         self.reset().await;
         self.wakeup().await;
@@ -361,6 +374,68 @@ where
             .map_err(|_| SocketError::OpenError)?;
         trace!("Opened socket {}", h);
         Ok(h)
+    }
+
+    /// Send a command and check that the reply is OK.
+    async fn command_ok<const N: usize>(&mut self, command: String<N>) -> bool {
+        let mut response = [0u8; 128];
+        match self.send_string(command, &mut response).await {
+            Ok(r) => parser::command_ok(r),
+            Err(_) => false,
+        }
+    }
+
+    async fn listen(&mut self, handle: u8, port: u16) -> Result<(), SocketError> {
+        let ok = self.command_ok(command!(8, "P0={}", handle)).await
+            && self.command_ok(command!(16, "PK=1,3000")).await
+            && self.command_ok(command!(8, "P1=0")).await
+            && self.command_ok(command!(8, "P8=1")).await
+            && self.command_ok(command!(16, "P2={}", port)).await
+            && self.command_ok(command!(8, "P5=11")).await;
+        if ok {
+            Ok(())
+        } else {
+            Err(SocketError::ListenError)
+        }
+    }
+
+    /// Return the address of the client, when one is connected.
+    async fn poll_accept(&mut self, handle: u8) -> Result<Option<SocketAddr>, SocketError> {
+        let mut response = [0u8; 128];
+        // Read and discard the async messages, such as "Accepted".
+        self.send_string(command!(4, "MR"), &mut response)
+            .await
+            .map_err(|_| SocketError::AcceptError)?;
+        self.send_string(command!(8, "P0={}", handle), &mut response)
+            .await
+            .map_err(|_| SocketError::AcceptError)?;
+        let response = self
+            .send_string(command!(4, "P?"), &mut response)
+            .await
+            .map_err(|_| SocketError::AcceptError)?;
+        Ok(parser::p_status(response))
+    }
+
+    /// Close the client and wait for the next one. The module does not do it by itself.
+    async fn rearm(&mut self, handle: u8) -> Result<(), SocketError> {
+        if self.command_ok(command!(8, "P0={}", handle)).await
+            && self.command_ok(command!(8, "P5=10")).await
+        {
+            Ok(())
+        } else {
+            Err(SocketError::AcceptError)
+        }
+    }
+
+    async fn stop_server(&mut self, handle: u8) {
+        if !(self.command_ok(command!(8, "P0={}", handle)).await
+            && self.command_ok(command!(8, "P5=0")).await)
+        {
+            debug!("[{}] Error stopping the server", handle);
+        }
+        // Open -> HalfClosed -> Closed
+        self.socket_pool.close(handle);
+        self.socket_pool.close(handle);
     }
 
     fn is_connected(&mut self, handle: u8) -> Result<bool, SocketError> {
@@ -699,7 +774,7 @@ where
     READY: InputPin + Wait,
 {
     adapter: LocalMutex<DriverState<SPI, CS, RESET, WAKEUP, READY>>,
-    control: Channel<DriverMutex, Control, 1>,
+    control: Channel<DriverMutex, Control, 4>,
 }
 
 impl<SPI, CS, RESET, WAKEUP, READY> EsWifi<SPI, CS, RESET, WAKEUP, READY>
@@ -738,6 +813,7 @@ where
             .await
             .map_err(|e| Error::Join(e))?;
         debug!("WiFi network joined");
+        adapter.joined = true;
         Ok(())
     }
 
@@ -750,6 +826,11 @@ where
         self.reset(ssid, psk).await?;
         loop {
             match self.control.receive().await {
+                Control::StopServer(id) => {
+                    let mut adapter = self.adapter.lock().await;
+                    // One attempt: the module frees the listener on its own at the next reset.
+                    let _ = with_timeout(Duration::from_secs(10), adapter.stop_server(id)).await;
+                }
                 Control::Close(id) => {
                     let mut retries = 3;
                     while retries > 0 {
@@ -794,6 +875,7 @@ where
     adapter: &'a EsWifi<SPI, CS, RESET, WAKEUP, READY>,
     control: DynamicSender<'a, Control>,
     connect_timeout: Duration,
+    server: bool,
 }
 
 impl<SPI, CS, RESET, WAKEUP, READY> embedded_nal_async::TcpConnect
@@ -821,6 +903,7 @@ where
             adapter: self,
             control: self.control.sender().into(),
             connect_timeout: Duration::from_secs(60),
+            server: false,
         };
         socket.connect(remote).await?;
         Ok(socket)
@@ -930,12 +1013,140 @@ where
     READY: InputPin + Wait + 'a,
 {
     fn drop(&mut self) {
-        let _ = self.control.try_send(Control::Close(self.handle));
+        // The listener owns the socket of an accepted client.
+        if !self.server {
+            let _ = self.control.try_send(Control::Close(self.handle));
+        }
+    }
+}
+
+impl<SPI, CS, RESET, WAKEUP, READY> EsWifi<SPI, CS, RESET, WAKEUP, READY>
+where
+    SPI: SpiBus<u8>,
+    CS: OutputPin,
+    RESET: OutputPin,
+    WAKEUP: OutputPin,
+    READY: InputPin + Wait,
+{
+    /// Start a TCP server on `port`. The module serves one client at a time.
+    ///
+    /// Waits until `run` has joined the network. Wrap the call in `with_timeout` to limit that wait.
+    pub async fn listen(
+        &self,
+        port: u16,
+    ) -> Result<EsWifiListener<'_, SPI, CS, RESET, WAKEUP, READY>, SocketError> {
+        let (handle, generation) = loop {
+            {
+                let mut adapter = self.adapter.lock().await;
+                if adapter.joined {
+                    let handle = adapter.socket().await?;
+                    if let Err(e) = adapter.listen(handle, port).await {
+                        // Open -> HalfClosed -> Closed
+                        adapter.socket_pool.close(handle);
+                        adapter.socket_pool.close(handle);
+                        return Err(e);
+                    }
+                    break (handle, adapter.generation);
+                }
+            }
+            Timer::after(Duration::from_millis(100)).await;
+        };
+        Ok(EsWifiListener {
+            handle,
+            generation,
+            served: false,
+            adapter: self,
+            control: self.control.sender().into(),
+        })
+    }
+}
+
+/// A TCP server socket, created with [`EsWifi::listen`]. Dropping it stops the server.
+pub struct EsWifiListener<'a, SPI, CS, RESET, WAKEUP, READY>
+where
+    SPI: SpiBus<u8> + 'a,
+    CS: OutputPin + 'a,
+    RESET: OutputPin + 'a,
+    WAKEUP: OutputPin + 'a,
+    READY: InputPin + Wait + 'a,
+{
+    handle: u8,
+    generation: u32,
+    served: bool,
+    adapter: &'a EsWifi<SPI, CS, RESET, WAKEUP, READY>,
+    control: DynamicSender<'a, Control>,
+}
+
+impl<'a, SPI, CS, RESET, WAKEUP, READY> EsWifiListener<'a, SPI, CS, RESET, WAKEUP, READY>
+where
+    SPI: SpiBus<u8> + 'a,
+    CS: OutputPin + 'a,
+    RESET: OutputPin + 'a,
+    WAKEUP: OutputPin + 'a,
+    READY: InputPin + Wait + 'a,
+{
+    /// Wait up to `timeout` for a client. Returns the socket of the client and its address.
+    ///
+    /// The previous client is disconnected when you call this function again. Returns
+    /// `AcceptError` when the adapter has been reset: call [`EsWifi::listen`] again.
+    ///
+    /// To stop early, use the `timeout` argument. Do not drop the future, because that can
+    /// cut a command to the module in the middle.
+    pub async fn accept(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<(EsWifiSocket<'_, SPI, CS, RESET, WAKEUP, READY>, SocketAddr), SocketError> {
+        let deadline = Instant::now() + timeout;
+        if self.served {
+            let mut adapter = self.adapter.adapter.lock().await;
+            if adapter.generation != self.generation {
+                return Err(SocketError::AcceptError);
+            }
+            adapter.rearm(self.handle).await?;
+            self.served = false;
+        }
+        loop {
+            {
+                let mut adapter = self.adapter.adapter.lock().await;
+                if adapter.generation != self.generation {
+                    return Err(SocketError::AcceptError);
+                }
+                if let Some(peer) = adapter.poll_accept(self.handle).await? {
+                    self.served = true;
+                    let socket = EsWifiSocket {
+                        handle: self.handle,
+                        adapter: self.adapter,
+                        control: self.control.clone(),
+                        connect_timeout: Duration::from_secs(60),
+                        server: true,
+                    };
+                    return Ok((socket, peer));
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(SocketError::Timeout);
+            }
+            Timer::after(Duration::from_millis(250)).await;
+        }
+    }
+}
+
+impl<'a, SPI, CS, RESET, WAKEUP, READY> Drop for EsWifiListener<'a, SPI, CS, RESET, WAKEUP, READY>
+where
+    SPI: SpiBus<u8> + 'a,
+    CS: OutputPin + 'a,
+    RESET: OutputPin + 'a,
+    WAKEUP: OutputPin + 'a,
+    READY: InputPin + Wait + 'a,
+{
+    fn drop(&mut self) {
+        let _ = self.control.try_send(Control::StopServer(self.handle));
     }
 }
 
 enum Control {
     Close(u8),
+    StopServer(u8),
 }
 
 impl core::fmt::Display for SocketError {
