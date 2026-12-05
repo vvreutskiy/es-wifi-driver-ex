@@ -79,7 +79,7 @@ async fn main(spawner: embassy_executor::Spawner) {
         let mut rx = [0; 256];
         let l = connection.read(&mut rx[..]).await.unwrap();
         assert_eq!(MESSAGE.len(), l);
-        Timer::after(Duration::from_secs(40)).await;
+        Timer::after(Duration::from_secs(1)).await;
     }
 }
 
