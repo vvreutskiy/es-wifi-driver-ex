@@ -16,23 +16,23 @@ categories = [
 
 
 [dependencies]
-nom = { version = "6", default-features = false }
-moveslice = { version = "2.0" }
-heapless = "0.7"
-futures-intrusive = { version = "0.4", default-features = false }
-embassy-time = { version = "0.1.0", default-features = false }
-embassy-sync = { version = "0.1.0", default-features = false, features = ["nightly"] }
-atomic-polyfill = "1"
-defmt = { version = "0.3", optional = true }
+nom = { version = "8", default-features = false }
+heapless = "0.9"
+futures-intrusive = { version = "0.5", default-features = false }
+embassy-time = { version = "0.5", default-features = false }
+embassy-sync = "0.8"
+defmt = { version = "1", optional = true }
 
-embedded-hal = "=1.0.0-alpha.10"
-embedded-hal-async = "=0.2.0-alpha.1"
-embedded-io = { version = "0.4.0", features = ["async"] }
-embedded-nal-async = "0.4.0"
+embedded-hal = "1.0"
+embedded-hal-async = "1.0"
+embedded-io = "0.7"
+embedded-nal-async = "0.9"
+embedded-io-async = "0.7"
 
 [dev-dependencies]
-embassy-executor = { default-features = false, features = ["integrated-timers"], version = "0.2.0" }
+embassy-executor = { default-features = false, version = "0.10" }
+critical-section = { version = "1", features = ["std"] }
 
 [features]
-std = ["embassy-time/std"]
+std = ["embassy-time/std", "embassy-time/generic-queue-8"]
 default = [ "std" ]

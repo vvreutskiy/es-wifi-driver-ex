@@ -1,7 +1,4 @@
 #![cfg_attr(not(feature = "std"), no_std)]
-#![feature(async_fn_in_trait)]
-#![feature(impl_trait_projections)]
-#![allow(incomplete_features)]
 #![doc = include_str!("../README.md")]
 #![warn(missing_docs)]
 mod fmt;
@@ -20,7 +17,7 @@ use {
     },
     embassy_time::{block_for, with_timeout, Duration, Instant, Timer},
     embedded_hal_async::{digital::Wait, spi::*},
-    embedded_nal_async::*,
+    core::net::{IpAddr, SocketAddr},
     futures_intrusive::sync::LocalMutex,
     heapless::String,
     parser::{CloseResponse, ConnectResponse, JoinResponse, ReadResponse, WriteResponse},
@@ -769,7 +766,7 @@ where
     ) -> Result<(), Error<SPI::Error, CS::Error, RESET::Error, READY::Error>> {
         self.reset(ssid, psk).await?;
         loop {
-            match self.control.recv().await {
+            match self.control.receive().await {
                 Control::Close(id) => {
                     let mut retries = 3;
                     while retries > 0 {
@@ -828,10 +825,7 @@ where
     type Error = SocketError;
     type Connection<'m> = EsWifiSocket<'m, SPI, CS, RESET, WAKEUP, READY> where Self: 'm;
 
-    async fn connect<'m>(&'m self, remote: SocketAddr) -> Result<Self::Connection<'m>, Self::Error>
-    where
-        Self: 'm,
-    {
+    async fn connect<'m>(&'m self, remote: SocketAddr) -> Result<Self::Connection<'m>, Self::Error> {
         let handle = self.new_socket().await?;
         let mut socket = EsWifiSocket {
             handle,
@@ -873,7 +867,7 @@ where
     }
 }
 
-impl<'a, SPI, CS, RESET, WAKEUP, READY> embedded_io::Io
+impl<'a, SPI, CS, RESET, WAKEUP, READY> embedded_io_async::ErrorType
     for EsWifiSocket<'a, SPI, CS, RESET, WAKEUP, READY>
 where
     SPI: SpiBus<u8> + 'a,
@@ -891,7 +885,7 @@ impl embedded_io::Error for SocketError {
     }
 }
 
-impl<'a, SPI, CS, RESET, WAKEUP, READY> embedded_io::asynch::Write
+impl<'a, SPI, CS, RESET, WAKEUP, READY> embedded_io_async::Write
     for EsWifiSocket<'a, SPI, CS, RESET, WAKEUP, READY>
 where
     SPI: SpiBus<u8> + 'a,
@@ -910,7 +904,7 @@ where
     }
 }
 
-impl<'a, SPI, CS, RESET, WAKEUP, READY> embedded_io::asynch::Read
+impl<'a, SPI, CS, RESET, WAKEUP, READY> embedded_io_async::Read
     for EsWifiSocket<'a, SPI, CS, RESET, WAKEUP, READY>
 where
     SPI: SpiBus<u8> + 'a,
@@ -941,3 +935,11 @@ where
 enum Control {
     Close(u8),
 }
+
+impl core::fmt::Display for SocketError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(self, f)
+    }
+}
+
+impl core::error::Error for SocketError {}

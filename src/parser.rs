@@ -1,27 +1,35 @@
-//use drogue_nom_utils::parse_usize;
-use nom::{alt, char, complete, do_parse, error::ErrorKind, named, tag, take_until};
 use nom::{
+    branch::alt,
+    bytes::complete::{tag, take_until},
+    character::complete::char,
     character::streaming::{crlf, digit1},
-    IResult,
+    error::ErrorKind,
+    IResult, Parser,
 };
 
-use embedded_nal_async::{IpAddr, Ipv4Addr};
-//use crate::util::nom::{parse_u8, parse_usize};
+use core::net::{IpAddr, Ipv4Addr};
 
-named!(
-    pub ok,
-    tag!("OK\r\n")
-);
+fn ok(i: &[u8]) -> IResult<&[u8], &[u8]> {
+    tag(&b"OK\r\n"[..]).parse(i)
+}
 
-named!(
-    pub error,
-    tag!("ERROR\r\n")
-);
+fn error(i: &[u8]) -> IResult<&[u8], &[u8]> {
+    tag(&b"ERROR\r\n"[..]).parse(i)
+}
 
-named!(
-    pub prompt,
-    tag!("> ")
-);
+fn prompt(i: &[u8]) -> IResult<&[u8], &[u8]> {
+    tag(&b"> "[..]).parse(i)
+}
+
+fn crlf_tag(i: &[u8]) -> IResult<&[u8], &[u8]> {
+    tag(&b"\r\n"[..]).parse(i)
+}
+
+// Skips everything up to and including "ERROR\r\n".
+fn skip_to_error(i: &[u8]) -> IResult<&[u8], &[u8]> {
+    let (i, _) = take_until(&b"ERROR"[..]).parse(i)?;
+    error(i)
+}
 
 #[derive(Debug)]
 pub(crate) enum JoinResponse {
@@ -29,73 +37,43 @@ pub(crate) enum JoinResponse {
     JoinError,
 }
 
-#[rustfmt::skip]
-named!(
-    ip_addr<Ipv4Addr>,
-    do_parse!(
-        a: parse_u8 >>
-        char!('.') >>
-        b: parse_u8 >>
-        char!('.') >>
-        c: parse_u8 >>
-        char!('.') >>
-        d: parse_u8 >>
-        (
-            Ipv4Addr::new(a, b, c, d)
-        )
-    )
-);
+fn ip_addr(i: &[u8]) -> IResult<&[u8], Ipv4Addr> {
+    let (i, a) = parse_u8(i)?;
+    let (i, _) = char('.')(i)?;
+    let (i, b) = parse_u8(i)?;
+    let (i, _) = char('.')(i)?;
+    let (i, c) = parse_u8(i)?;
+    let (i, _) = char('.')(i)?;
+    let (i, d) = parse_u8(i)?;
+    Ok((i, Ipv4Addr::new(a, b, c, d)))
+}
 
 // [JOIN   ] drogue,192.168.1.174,0,0
-#[rustfmt::skip]
-named!(
-    pub(crate) join<JoinResponse>,
-    do_parse!(
-        tag!("[JOIN   ] ") >>
-        _ssid: take_until!(",") >>
-        char!(',') >>
-        //ip: take_until!(",") >>
-        ip: ip_addr >>
-        char!(',') >>
-        tag!("0,0") >>
-        tag!("\r\n") >>
-        ok >>
-        (
-            //log::info!("ip --> {:?}", ip );
-            JoinResponse::Ok(IpAddr::V4(ip))
-        )
-    )
-);
+fn join(i: &[u8]) -> IResult<&[u8], JoinResponse> {
+    let (i, _) = tag(&b"[JOIN   ] "[..]).parse(i)?;
+    let (i, _ssid) = take_until(&b","[..]).parse(i)?;
+    let (i, _) = char(',')(i)?;
+    let (i, ip) = ip_addr(i)?;
+    let (i, _) = char(',')(i)?;
+    let (i, _) = tag(&b"0,0"[..]).parse(i)?;
+    let (i, _) = crlf_tag(i)?;
+    let (i, _) = ok(i)?;
+    Ok((i, JoinResponse::Ok(IpAddr::V4(ip))))
+}
 
 // [JOIN   ] drogue
 // [JOIN   ] Failed
-named!(
-    pub(crate) join_error<JoinResponse>,
-    do_parse!(
-        take_until!( "ERROR" ) >>
-        error >>
-        (
-            JoinResponse::JoinError
-        )
-    )
-);
+fn join_error(i: &[u8]) -> IResult<&[u8], JoinResponse> {
+    let (i, _) = skip_to_error(i)?;
+    Ok((i, JoinResponse::JoinError))
+}
 
-named!(
-    pub(crate) join_response<JoinResponse>,
-    do_parse!(
-        tag!("\r\n") >>
-        response:
-        alt!(
-              complete!(join)
-            | complete!(join_error)
-        ) >>
-        prompt >>
-        (
-            response
-        )
-
-    )
-);
+pub(crate) fn join_response(i: &[u8]) -> IResult<&[u8], JoinResponse> {
+    let (i, _) = crlf_tag(i)?;
+    let (i, response) = alt((join, join_error)).parse(i)?;
+    let (i, _) = prompt(i)?;
+    Ok((i, response))
+}
 
 #[derive(Debug)]
 pub(crate) enum ConnectResponse {
@@ -103,39 +81,24 @@ pub(crate) enum ConnectResponse {
     Error,
 }
 
-named!(
-    pub(crate) connected<ConnectResponse>,
-    do_parse!(
-        tag!("\r\n") >>
-        tag!("[TCP  RC] Connecting to ") >>
-        take_until!( "\r\n") >>
-        tag!("\r\n") >>
-        ok >>
-        prompt >>
-        (
-            ConnectResponse::Ok
-        )
-    )
-);
+fn connected(i: &[u8]) -> IResult<&[u8], ConnectResponse> {
+    let (i, _) = crlf_tag(i)?;
+    let (i, _) = tag(&b"[TCP  RC] Connecting to "[..]).parse(i)?;
+    let (i, _) = take_until(&b"\r\n"[..]).parse(i)?;
+    let (i, _) = crlf_tag(i)?;
+    let (i, _) = ok(i)?;
+    let (i, _) = prompt(i)?;
+    Ok((i, ConnectResponse::Ok))
+}
 
-named!(
-    pub(crate) connection_failure<ConnectResponse>,
-    do_parse!(
-        take_until!( "ERROR" ) >>
-        error >>
-        (
-            ConnectResponse::Error
-        )
-    )
-);
+fn connection_failure(i: &[u8]) -> IResult<&[u8], ConnectResponse> {
+    let (i, _) = skip_to_error(i)?;
+    Ok((i, ConnectResponse::Error))
+}
 
-named!(
-    pub(crate) connect_response<ConnectResponse>,
-    alt!(
-        complete!(connected)
-        | complete!(connection_failure)
-    )
-);
+pub(crate) fn connect_response(i: &[u8]) -> IResult<&[u8], ConnectResponse> {
+    alt((connected, connection_failure)).parse(i)
+}
 
 #[derive(Debug)]
 pub(crate) enum CloseResponse {
@@ -143,39 +106,24 @@ pub(crate) enum CloseResponse {
     Error,
 }
 
-named!(
-    pub(crate) closed<CloseResponse>,
-    do_parse!(
-        tag!("\r\n") >>
-        tag!("\r\n") >>
-        ok >>
-        prompt >>
-        (
-            CloseResponse::Ok
-        )
-    )
-);
+fn closed(i: &[u8]) -> IResult<&[u8], CloseResponse> {
+    let (i, _) = crlf_tag(i)?;
+    let (i, _) = crlf_tag(i)?;
+    let (i, _) = ok(i)?;
+    let (i, _) = prompt(i)?;
+    Ok((i, CloseResponse::Ok))
+}
 
-named!(
-    pub(crate) close_error<CloseResponse>,
-    do_parse!(
-        tag!("\r\n") >>
-        take_until!( "ERROR" ) >>
-        error >>
-        prompt >>
-        (
-            CloseResponse::Error
-        )
-    )
-);
+fn close_error(i: &[u8]) -> IResult<&[u8], CloseResponse> {
+    let (i, _) = crlf_tag(i)?;
+    let (i, _) = skip_to_error(i)?;
+    let (i, _) = prompt(i)?;
+    Ok((i, CloseResponse::Error))
+}
 
-named!(
-    pub(crate) close_response<CloseResponse>,
-    alt!(
-          complete!(closed)
-        | complete!(close_error)
-    )
-);
+pub(crate) fn close_response(i: &[u8]) -> IResult<&[u8], CloseResponse> {
+    alt((closed, close_error)).parse(i)
+}
 
 #[derive(Debug)]
 pub(crate) enum WriteResponse {
@@ -183,41 +131,27 @@ pub(crate) enum WriteResponse {
     Error,
 }
 
-named!(
-    pub(crate) write_ok<WriteResponse>,
-    do_parse!(
-        tag!("\r\n") >>
-        len: parse_usize >>
-        tag!("\r\n") >>
-        ok >>
-        prompt >>
-        (
-            WriteResponse::Ok(len)
-        )
-    )
-);
+fn write_ok(i: &[u8]) -> IResult<&[u8], WriteResponse> {
+    let (i, _) = crlf_tag(i)?;
+    let (i, len) = parse_usize(i)?;
+    let (i, _) = crlf_tag(i)?;
+    let (i, _) = ok(i)?;
+    let (i, _) = prompt(i)?;
+    Ok((i, WriteResponse::Ok(len)))
+}
 
-named!(
-    pub(crate) write_error<WriteResponse>,
-    do_parse!(
-        tag!("\r\n") >>
-        tag!("-1") >>
-        tag!("\r\n") >>
-        ok >>
-        prompt >>
-        (
-            WriteResponse::Error
-        )
-    )
-);
+fn write_error(i: &[u8]) -> IResult<&[u8], WriteResponse> {
+    let (i, _) = crlf_tag(i)?;
+    let (i, _) = tag(&b"-1"[..]).parse(i)?;
+    let (i, _) = crlf_tag(i)?;
+    let (i, _) = ok(i)?;
+    let (i, _) = prompt(i)?;
+    Ok((i, WriteResponse::Error))
+}
 
-named!(
-    pub(crate) write_response<WriteResponse>,
-    alt!(
-          complete!(write_ok)
-        | complete!(write_error)
-    )
-);
+pub(crate) fn write_response(i: &[u8]) -> IResult<&[u8], WriteResponse> {
+    alt((write_ok, write_error)).parse(i)
+}
 
 #[derive(Debug)]
 pub enum ReadResponse<'a> {
