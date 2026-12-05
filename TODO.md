@@ -24,41 +24,20 @@ Lower value:
 
 ## Issues
 
-### Reconnect
+### Reconnect (fixed 2026-12-06)
 
-The client example fails after about 1 minute of reconnects.
+The client example failed after 1 to 3 minutes of reconnects. There were 3 causes, all in the SPI read path:
 
-**Status:** open. Found on 2026-12-05. Not caused by the `write_words` change.
+- The module sends words of two NAK bytes (stuffing) while it has no data, and holds the ready pin high. `Pins::read` kept them as data (`ffe0eb3`).
+- After a command the module needs some time to pull the ready pin low. The wait for high returned at once, so the read started too early and the replies shifted by one (`605b1e6`).
+- The first connect ran before the join (`1f05875`).
 
-#### Symptom
-The client example `examples/stm32l4-discovery-kit` connects, writes, reads, and drops the socket in a loop.
-After 37 to 60 cycles (about 50 to 60 s) it panics with one of these errors:
-
-| Commit | Error | Panic line |
-|---|---|---|
-| `8092acf` | `WriteError` after about 37 cycles (49 s) | `main.rs:75` (`write`) |
-| `cd647d1` | `ConnectError` after about 60 s | `main.rs:74` (`connect`) |
-
-#### What works
-One open connection with 420 write/read cycles over 110 s ran without errors.
-So the SPI write path and long-running reads and writes are stable.
-The fault is in the repeated connect and close sequence.
-
-#### Test setup
-- Board: B-L475E-IOT01A, Wi-Fi `mgts219`.
-- Echo server: `/tmp/srv/echo.py` (asyncio, port 8088) on `opi5` (192.168.100.102).
-- Command: `cargo run --release` in `examples/stm32l4-discovery-kit` with a `.env` file.
-
-#### Ideas to check first
-1. Log the first AT command that fails in `connect` and `write`. Compare it with the `P?` socket status.
-2. Check if the module runs out of sockets. `Drop` sends `Control::Close` and the module may close the socket late.
-3. Check if `SocketPool` and the module slot state differ after many open and close cycles.
-4. Check the `Control::Close` path with a pause (for example 2 s) between cycles. Find the cycle time when the failure goes away.
-5. Check the module free memory. The ST code may show a limit on the socket close rate.
+Two soak runs of about 350 connect cycles each had no error. Before, a run failed after 54 to 213 cycles.
+Repeat the soak after a change to `src/bus.rs`: run the client example for 7 minutes against an echo server.
 
 ### Other issues
 - A panic ends in a HardFault in `__aeabi_memclr8` after the panic message. Not investigated.
-- The Wi-Fi join often fails 2 or 3 times before it works. Each retry takes about 13 s.
+- The Wi-Fi join often failed 2 or 3 times before it worked. Each retry takes about 13 s. The read path fixes above may have removed this: the last 4 board runs joined at the first try. Count the join failures over about 10 starts before you close this item.
 - A read on a closed client returns `ReadError`, not `Ok(0)`.
 
 ### Verify on hardware
@@ -73,7 +52,6 @@ From the review of the Zephyr `eswifi` driver and ST `es_wifi.c` (2026-12-05), r
 - Check the link on a timer in `run`: call `link_up` every 30 s and `rejoin` when it returns false. Zephyr does this, but it stops polling after the first disconnect: do not copy that.
 - Check the reply structure for read data. `command_ok` fails when the word `ERROR` is anywhere in the reply, so a data reply that contains it can fail by mistake.
 - End of stream on read. After a module error on `R0` (reply `-1`), close the socket and return `Ok(0)`. This also fixes the "read on a closed client" issue.
-- Edge before write (ST `SPI_WIFI_SendData`): check that READY went low after the command, then wait for high. Speculative: reads work on the board today.
 - Reject a carriage return character in the SSID and the password in `join_wep`. It would inject a command. Zephyr has the same gap.
 
 - Put TLS, UDP, scan, and ping behind Cargo features to save flash.
