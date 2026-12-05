@@ -77,14 +77,14 @@ where
     pub(crate) async fn reset(&self, ssid: &str, psk: &str) -> Result<(), Error<B::Error>> {
         let mut adapter = self.adapter.lock().await;
         adapter.start().await.map_err(Error::Bus)?;
-        debug!("Joining WiFi network...");
+        debug!("Joining Wi-Fi network...");
         adapter.join_wep(ssid, psk).await.map_err(Error::Join)?;
-        debug!("WiFi network joined");
+        debug!("Wi-Fi network joined");
         adapter.joined = true;
         Ok(())
     }
 
-    /// Return `true` when the module is connected to the WiFi network (command `CS`).
+    /// Return `true` when the module is connected to the Wi-Fi network (command `CS`).
     ///
     /// The module sends no message when the link is lost, so poll this function to detect it,
     /// then call [`EsWifi::rejoin`].
@@ -101,7 +101,7 @@ where
         self.adapter.lock().await.rssi().await
     }
 
-    /// Leave the WiFi network (command `CD`). Returns `CloseError` when the command fails.
+    /// Leave the Wi-Fi network (command `CD`). Returns `CloseError` when the command fails.
     ///
     /// Listeners return `AcceptError` after this call, and `listen` waits until the network
     /// is joined again. Open client sockets are not closed by the driver: do not use them.

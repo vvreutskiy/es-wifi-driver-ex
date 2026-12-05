@@ -18,13 +18,13 @@ pub enum SocketError {
     SocketClosed,
     /// Error starting the TCP server
     ListenError,
-    /// The server is not listening any more, for example after an adapter reset
+    /// The server is not listening anymore, for example after an adapter reset
     AcceptError,
     /// Timeout waiting for a client
     Timeout,
 }
 
-/// WiFi join errors
+/// Wi-Fi join errors
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum JoinError {

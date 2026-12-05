@@ -24,7 +24,7 @@ impl<B: Bus> DriverState<B> {
 
     pub(crate) async fn start(&mut self) -> Result<(), B::Error> {
         info!("Starting eS-WiFi adapter!");
-        // A reset drops the WiFi connection and every listening socket.
+        // A reset drops the Wi-Fi connection and every listening socket.
         self.joined = false;
         self.generation = self.generation.wrapping_add(1);
 

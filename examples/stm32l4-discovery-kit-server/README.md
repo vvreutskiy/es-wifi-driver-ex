@@ -2,7 +2,7 @@
 
 This example runs on the STM32 IOT01A development kits (B-L475E-IOT01A).
 
-It joins a WiFi network and starts a TCP echo server. The module serves one client at a time. The server logs the address of each client and sends back what it receives.
+It joins a Wi-Fi network and starts a TCP echo server. The module serves one client at a time. The server logs the address of each client and sends back what it receives.
 
 ## Prerequisites
 
@@ -11,7 +11,7 @@ It joins a WiFi network and starts a TCP echo server. The module serves one clie
 
 ## Configuring
 
-Copy `.env.example` to `.env` and edit the values: the WiFi name and password, and the port to listen on. Cargo does not read `.env` itself; `build.rs` passes the values to the compiler.
+Copy `.env.example` to `.env` and edit the values: the Wi-Fi name and password, and the port to listen on. Cargo does not read `.env` itself; `build.rs` passes the values to the compiler.
 
 ## Running
 

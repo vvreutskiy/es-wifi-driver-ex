@@ -110,8 +110,8 @@ where
             self.at(command!(8, "P0={}", handle), &mut response, err)
                 .await?;
 
-            let maxlen = buf.len() - pos;
-            let len = core::cmp::min(response.len() - 10, maxlen);
+            let max_len = buf.len() - pos;
+            let len = core::cmp::min(response.len() - 10, max_len);
 
             self.at(command!(16, "R1={}", len), &mut response, err)
                 .await?;

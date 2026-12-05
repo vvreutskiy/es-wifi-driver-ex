@@ -2,7 +2,7 @@
 edition = "2024"
 name = "stm32l4-discovery-kit-server"
 version = "0.1.0"
-description = "STM32 IoT Discovery board WiFi TCP server example"
+description = "STM32 IoT Discovery board Wi-Fi TCP server example"
 keywords = ["wifi", "stm32l4", "networking", "iot", "stm32"]
 
 [dependencies]

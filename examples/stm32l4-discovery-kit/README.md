@@ -2,7 +2,7 @@
 
 This example runs on the STM32 IOT01A development kits (B-L475E-IOT01A).
 
-It joins a WiFi network, connects to a TCP server, sends a message and expects to receive the same data back (a typical echo server).
+It joins a Wi-Fi network, connects to a TCP server, sends a message and expects to receive the same data back (a typical echo server).
 
 NOTE: There are multiple variants of this kit, so the example might need modifications.
 
@@ -14,7 +14,7 @@ NOTE: There are multiple variants of this kit, so the example might need modific
 
 ## Configuring
 
-Copy `.env.example` to `.env` and edit the values: the WiFi name and password, and the host, port and text to send. Cargo does not read `.env` itself; `build.rs` passes the values to the compiler. A variable that is set in the shell overrides `.env`.
+Copy `.env.example` to `.env` and edit the values: the Wi-Fi name and password, and the host, port and text to send. Cargo does not read `.env` itself; `build.rs` passes the values to the compiler. A variable that is set in the shell overrides `.env`.
 
 ## Running
 

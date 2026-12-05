@@ -1,4 +1,4 @@
-use embassy_time::{Duration, Timer, block_for, with_timeout};
+use embassy_time::{Duration, Instant, Timer, block_for, with_timeout};
 use embedded_hal::digital::{InputPin, OutputPin};
 use embedded_hal_async::{digital::Wait, spi::*};
 
@@ -61,7 +61,7 @@ where
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 
 type BusErr<SPI, CS, READY> = PinError<
-    <SPI as embedded_hal_async::spi::ErrorType>::Error,
+    <SPI as ErrorType>::Error,
     <CS as embedded_hal::digital::ErrorType>::Error,
     <READY as embedded_hal::digital::ErrorType>::Error,
 >;
@@ -173,9 +173,19 @@ where
         self.wait_ready().await?;
         let _cs = CsGuard::new(&mut self.cs).map_err(PinError::Cs)?;
 
-        while self.ready.is_high().map_err(PinError::Ready)? && response.len() - pos > 0 {
+        let start = Instant::now();
+        while self.ready.is_high().map_err(PinError::Ready)? && response.len() - pos >= 2 {
             let mut xfer: [u8; 2] = [0x0A, 0x0A];
             Self::transfer(&mut self.spi, &mut xfer).await?;
+
+            // A word of two NAK bytes is stuffing: the module holds the ready pin high, but it
+            // has no data yet. Do not keep it as data, or the real reply is lost.
+            if xfer == [NAK, NAK] {
+                if start.elapsed() > self.ready_timeout {
+                    return Err(PinError::Timeout);
+                }
+                continue;
+            }
 
             if xfer[0] == NAK {
                 block_for(Duration::from_micros(1));
@@ -223,13 +233,22 @@ mod tests {
     use core::convert::Infallible;
     use embassy_futures::block_on;
     use embedded_hal::digital::ErrorType as PinErrorType;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+
+    type Queue = Rc<RefCell<VecDeque<[u8; 2]>>>;
 
     #[derive(Default)]
     struct Spi {
         sent: Vec<[u8; 2]>,
+        /// Words that the module sends. Without a queue, the words stay as they are.
+        incoming: Option<Queue>,
+        /// The module sends stuffing words for ever.
+        stuff: bool,
     }
 
-    impl embedded_hal_async::spi::ErrorType for Spi {
+    impl ErrorType for Spi {
         type Error = Infallible;
     }
 
@@ -244,7 +263,17 @@ mod tests {
             Ok(())
         }
         async fn transfer_in_place(&mut self, words: &mut [u8]) -> Result<(), Infallible> {
-            self.sent.push([words[0], words[1]]);
+            if self.stuff {
+                words.copy_from_slice(&[NAK, NAK]);
+            } else if let Some(word) = self
+                .incoming
+                .as_ref()
+                .and_then(|q| q.borrow_mut().pop_front())
+            {
+                words.copy_from_slice(&word);
+            } else {
+                self.sent.push([words[0], words[1]]);
+            }
             Ok(())
         }
         async fn flush(&mut self) -> Result<(), Infallible> {
@@ -303,6 +332,113 @@ mod tests {
         async fn wait_for_any_edge(&mut self) -> Result<(), Infallible> {
             Ok(())
         }
+    }
+
+    /// A ready pin that is high while the module has words to send.
+    struct Scripted(Queue);
+
+    impl PinErrorType for Scripted {
+        type Error = Infallible;
+    }
+
+    impl InputPin for Scripted {
+        fn is_high(&mut self) -> Result<bool, Infallible> {
+            Ok(!self.0.borrow().is_empty())
+        }
+        fn is_low(&mut self) -> Result<bool, Infallible> {
+            Ok(self.0.borrow().is_empty())
+        }
+    }
+
+    impl Wait for Scripted {
+        async fn wait_for_high(&mut self) -> Result<(), Infallible> {
+            if self.0.borrow().is_empty() {
+                core::future::pending().await
+            }
+            Ok(())
+        }
+        async fn wait_for_low(&mut self) -> Result<(), Infallible> {
+            Ok(())
+        }
+        async fn wait_for_rising_edge(&mut self) -> Result<(), Infallible> {
+            Ok(())
+        }
+        async fn wait_for_falling_edge(&mut self) -> Result<(), Infallible> {
+            Ok(())
+        }
+        async fn wait_for_any_edge(&mut self) -> Result<(), Infallible> {
+            Ok(())
+        }
+    }
+
+    /// The words of a reply: the second byte of a word comes first, a last odd byte gets NAK.
+    fn words(bytes: &[u8]) -> Vec<[u8; 2]> {
+        bytes
+            .chunks(2)
+            .map(|c| [if c.len() == 2 { c[1] } else { NAK }, c[0]])
+            .collect()
+    }
+
+    /// A module that sends the given words and then drops the ready pin.
+    fn module(words: Vec<[u8; 2]>) -> Pins<Spi, Out, Out, Out, Scripted> {
+        let queue: Queue = Rc::new(RefCell::new(words.into()));
+        let spi = Spi {
+            incoming: Some(queue.clone()),
+            ..Spi::default()
+        };
+        Pins::new(spi, Out, Out, Out, Scripted(queue)).with_ready_timeout(Duration::from_millis(50))
+    }
+
+    /// A good reply: CR LF, OK, CR LF, and the prompt.
+    const OK_REPLY: [u8; 8] = [13, 10, b'O', b'K', 13, 10, b'>', b' '];
+
+    #[test]
+    fn read_returns_a_reply() {
+        let mut bus = module(words(&OK_REPLY));
+        let mut response = [0u8; 32];
+
+        let len = block_on(bus.read(&mut response)).unwrap();
+
+        assert_eq!(response[..len], OK_REPLY);
+    }
+
+    #[test]
+    fn read_skips_stuffing_before_the_reply() {
+        // The module holds the ready pin high and sends NAK words before the reply.
+        let mut all = vec![[NAK, NAK]; 20];
+        all.extend(words(&OK_REPLY));
+        let mut bus = module(all);
+        // The buffer is smaller than the stuffing, like the 32 byte buffer of a close reply.
+        let mut response = [0u8; 16];
+
+        let len = block_on(bus.read(&mut response)).unwrap();
+
+        assert_eq!(response[..len], OK_REPLY);
+    }
+
+    #[test]
+    fn read_drops_the_padding_of_an_odd_reply() {
+        let mut bus = module(words(&[b'a', b'b', 13]));
+        let mut response = [0u8; 16];
+
+        let len = block_on(bus.read(&mut response)).unwrap();
+
+        assert_eq!(response[..len], [b'a', b'b', 13]);
+    }
+
+    #[test]
+    fn read_times_out_when_the_module_sends_stuffing_for_ever() {
+        let spi = Spi {
+            stuff: true,
+            ..Spi::default()
+        };
+        let mut bus = Pins::new(spi, Out, Out, Out, Ready(true))
+            .with_ready_timeout(Duration::from_millis(50));
+        let mut response = [0u8; 8];
+
+        let result = block_on(bus.read(&mut response));
+
+        assert!(matches!(result, Err(PinError::Timeout)));
     }
 
     /// The command `CS` and a carriage return.
