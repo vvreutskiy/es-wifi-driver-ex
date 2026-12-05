@@ -256,8 +256,46 @@ pub(crate) fn p_status(reply: &[u8]) -> Option<SocketAddr> {
     }
 }
 
+/// The first line of a good reply, such as `1` in `\r\n1\r\nOK\r\n> `.
+fn value_line(reply: &[u8]) -> Option<&[u8]> {
+    if !command_ok(reply) {
+        return None;
+    }
+    let line = reply.strip_prefix(b"\r\n")?;
+    Some(&line[..line.windows(2).position(|w| w == b"\r\n")?])
+}
+
+/// Parse the reply of `CS`: `Some(true)` when the module is connected, `None` when the command
+/// failed. Any other value in a good reply counts as not connected.
+pub(crate) fn cs_status(reply: &[u8]) -> Option<bool> {
+    value_line(reply).map(|line| line == b"1")
+}
+
+/// Parse the reply of `CR`: the RSSI in dB, or 0 when no access point is associated.
+pub(crate) fn cr_rssi(reply: &[u8]) -> Option<i16> {
+    core::str::from_utf8(value_line(reply)?).ok()?.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
+
+    // The CS and CR replies are inferred from the ST driver, not captured from a board.
+    #[test]
+    fn test_cs_status() {
+        assert_eq!(super::cs_status(b"\r\n1\r\nOK\r\n> "), Some(true));
+        assert_eq!(super::cs_status(b"\r\n0\r\nOK\r\n> "), Some(false));
+        assert_eq!(super::cs_status(b"\r\n\r\nOK\r\n> "), Some(false));
+        assert_eq!(super::cs_status(b"\r\n-1\r\nERROR\r\n> "), None);
+        assert_eq!(super::cs_status(b"\r\n1\r\n"), None);
+    }
+
+    #[test]
+    fn test_cr_rssi() {
+        assert_eq!(super::cr_rssi(b"\r\n-57\r\nOK\r\n> "), Some(-57));
+        assert_eq!(super::cr_rssi(b"\r\n0\r\nOK\r\n> "), Some(0));
+        assert_eq!(super::cr_rssi(b"\r\nabc\r\nOK\r\n> "), None);
+        assert_eq!(super::cr_rssi(b"\r\n-1\r\nERROR\r\n> "), None);
+    }
 
     // The replies below were captured from a B-L475E-IOT01A board (firmware C3.5.2.5).
     #[test]

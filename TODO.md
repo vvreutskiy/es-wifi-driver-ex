@@ -5,14 +5,13 @@
 Missing compared with the ST `es_wifi.c` driver and the IWIN command reference. Ranked by value.
 Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 
-1. Link status and disconnect: `CS`, `CD`. Detect link loss, leave the network before a re-join.
-2. DNS lookup: `D0=host`. Today `P3` needs a raw IP.
-3. UDP: send-to and receive-from (`P1`, `S3`, `R0`, then `P?` for the sender). Check the `P1` values in the manual first.
-4. TLS client: `PF`, `PG` for credentials, `P9` for the verification level.
-5. Network info and MAC: `C?`, `Z5`, `I?`.
-6. Static IP and DNS: `C4`, `C6`–`C9`.
-7. Scan and all security types: `F0`, `C3=0..4`. Today only `C3=4` is sent.
-8. Send timeout: `S2=ms` before `S3`.
+1. DNS lookup: `D0=host`. Today `P3` needs a raw IP.
+2. UDP: send-to and receive-from (`P1`, `S3`, `R0`, then `P?` for the sender). Check the `P1` values in the manual first.
+3. TLS client: `PF`, `PG` for credentials, `P9` for the verification level.
+4. Network info and MAC: `C?`, `Z5`, `I?`.
+5. Static IP and DNS: `C4`, `C6`–`C9`.
+6. Scan and all security types: `F0`, `C3=0..4`. Today only `C3=4` is sent.
+7. Send timeout: `S2=ms` before `S3`.
 
 Lower value:
 - Ping: `T0`–`T3`.
@@ -61,6 +60,10 @@ The fault is in the repeated connect and close sequence.
 - A panic ends in a HardFault in `__aeabi_memclr8` after the panic message. Not investigated.
 - The WiFi join often fails 2 or 3 times before it works. Each retry takes about 13 s.
 - A read on a closed client returns `ReadError`, not `Ok(0)`.
+
+### Verify on hardware
+- `CS`, `CR` and `CD` work on the board (checked 2026-12-05): connected gives `true` and an RSSI of -62 dB, `CD` gives `Ok`, then `false` and `None`, and `rejoin` joins again.
+- Not checked: the raw reply bytes, what `CD` does to open client sockets, and whether the module joins again by itself after `CD` (the `CC` auto-connect mode).
 
 ## Improvements
 

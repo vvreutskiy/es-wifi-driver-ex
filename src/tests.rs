@@ -253,6 +253,68 @@ fn poll_accept_returns_the_client() {
 }
 
 #[test]
+fn link_up_reads_the_connection_status() {
+    let mut driver = driver(&[b"\r\n1\r\nOK\r\n> ", b"\r\n0\r\nOK\r\n> "]);
+
+    assert!(block_on(driver.link_up()).unwrap());
+    assert!(!block_on(driver.link_up()).unwrap());
+    assert_eq!(sent(&driver), ["CS\r\n", "CS\r\n"]);
+}
+
+#[test]
+fn link_up_fails_on_an_error_reply() {
+    let mut driver = driver(&[ERROR]);
+
+    let result = block_on(driver.link_up());
+
+    assert!(matches!(result, Err(SocketError::ReadError)));
+}
+
+#[test]
+fn rssi_returns_none_when_not_associated() {
+    let mut driver = driver(&[b"\r\n-57\r\nOK\r\n> ", b"\r\n0\r\nOK\r\n> "]);
+
+    assert_eq!(block_on(driver.rssi()).unwrap(), Some(-57));
+    assert_eq!(block_on(driver.rssi()).unwrap(), None);
+    assert_eq!(sent(&driver), ["CR\r\n", "CR\r\n"]);
+}
+
+#[test]
+fn disconnect_leaves_the_network_and_ends_the_listeners() {
+    let mut driver = driver(&[b"\r\n\r\nOK\r\n> "]);
+    driver.joined = true;
+
+    block_on(driver.disconnect()).unwrap();
+
+    assert!(!driver.joined);
+    assert_eq!(driver.generation, 1);
+    assert_eq!(sent(&driver), ["CD\r\n"]);
+}
+
+#[test]
+fn disconnect_fails_on_an_error_reply() {
+    let mut driver = driver(&[ERROR]);
+    driver.joined = true;
+
+    let result = block_on(driver.disconnect());
+
+    assert!(matches!(result, Err(SocketError::CloseError)));
+    assert!(!driver.joined);
+}
+
+#[test]
+fn rejoin_asks_run_to_join_again() {
+    let wifi = crate::EsWifi::new(Mock::default());
+
+    block_on(wifi.rejoin());
+
+    assert!(matches!(
+        wifi.control.try_receive(),
+        Ok(crate::Control::Rejoin)
+    ));
+}
+
+#[test]
 fn rearm_and_stop_server_send_the_server_commands() {
     let mut driver = driver(&[OK, OK, OK, OK]);
 

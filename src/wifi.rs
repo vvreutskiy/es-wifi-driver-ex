@@ -1,5 +1,5 @@
 use crate::bus::Bus;
-use crate::error::JoinError;
+use crate::error::{JoinError, SocketError};
 use crate::parser::{self, JoinResponse};
 use crate::transport::DriverState;
 use core::net::IpAddr;
@@ -47,5 +47,28 @@ where
                 Err(JoinError::UnableToAssociate)
             }
         }
+    }
+
+    pub(crate) async fn link_up(&mut self) -> Result<bool, SocketError> {
+        let err = SocketError::ReadError;
+        let mut response = [0u8; 32];
+        let reply = self.at(command!(4, "CS"), &mut response, err).await?;
+        parser::cs_status(reply).ok_or(err)
+    }
+
+    pub(crate) async fn rssi(&mut self) -> Result<Option<i16>, SocketError> {
+        let err = SocketError::ReadError;
+        let mut response = [0u8; 32];
+        let reply = self.at(command!(4, "CR"), &mut response, err).await?;
+        // 0 means that the module is not associated with an access point.
+        let rssi = parser::cr_rssi(reply).ok_or(err)?;
+        Ok((rssi != 0).then_some(rssi))
+    }
+
+    pub(crate) async fn disconnect(&mut self) -> Result<(), SocketError> {
+        // Also on an error: the link state is then unknown, so the driver treats it as left.
+        self.joined = false;
+        self.generation = self.generation.wrapping_add(1);
+        self.at_ok(command!(4, "CD"), SocketError::CloseError).await
     }
 }

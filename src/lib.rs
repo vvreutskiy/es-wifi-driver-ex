@@ -84,11 +84,45 @@ where
         Ok(())
     }
 
+    /// Return `true` when the module is connected to the WiFi network (command `CS`).
+    ///
+    /// The module sends no message when the link is lost, so poll this function to detect it,
+    /// then call [`EsWifi::rejoin`].
+    ///
+    /// The errors are [`SocketError`], like the other socket calls, so that the type has no bus
+    /// parameter: `ReadError` when the command fails. A failed command is not "disconnected".
+    pub async fn link_up(&self) -> Result<bool, SocketError> {
+        self.adapter.lock().await.link_up().await
+    }
+
+    /// Return the signal strength in dB (command `CR`), or `None` when no access point is
+    /// associated. Returns `ReadError` when the command fails.
+    pub async fn rssi(&self) -> Result<Option<i16>, SocketError> {
+        self.adapter.lock().await.rssi().await
+    }
+
+    /// Leave the WiFi network (command `CD`). Returns `CloseError` when the command fails.
+    ///
+    /// Listeners return `AcceptError` after this call, and `listen` waits until the network
+    /// is joined again. Open client sockets are not closed by the driver: do not use them.
+    /// The driver stays off the network until you call [`EsWifi::rejoin`].
+    pub async fn disconnect(&self) -> Result<(), SocketError> {
+        self.adapter.lock().await.disconnect().await
+    }
+
+    /// Ask `run` to reset the module and join the network again, for example after
+    /// [`EsWifi::disconnect`] or a lost link. Returns before the join is done: `listen` waits
+    /// for it. When the join fails, `run` returns the error.
+    pub async fn rejoin(&self) {
+        self.control.send(Control::Rejoin).await;
+    }
+
     /// Run driver stack
     pub async fn run(&self, ssid: &str, psk: &str) -> Result<(), Error<B::Error>> {
         self.reset(ssid, psk).await?;
         loop {
             match self.control.receive().await {
+                Control::Rejoin => self.reset(ssid, psk).await?,
                 Control::StopServer => {
                     let mut adapter = self.adapter.lock().await;
                     self.stop_servers(&mut adapter).await;
@@ -127,4 +161,5 @@ where
 pub(crate) enum Control {
     Close(u8),
     StopServer,
+    Rejoin,
 }
