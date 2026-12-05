@@ -41,15 +41,9 @@ pub enum JoinError {
 /// Error type for driver
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum Error<SPI, CS, RESET, READY> {
-    /// Chip select error
-    CS(CS),
-    /// Reset pin error
-    Reset(RESET),
-    /// SPI error
-    SPI(SPI),
-    /// Ready pin error
-    READY(READY),
+pub enum Error<E> {
+    /// Bus error
+    Bus(E),
     /// Socket error
     Socket(SocketError),
     /// Join error

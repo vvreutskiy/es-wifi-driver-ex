@@ -1,17 +1,12 @@
+use crate::bus::Bus;
 use crate::error::SocketError;
 use crate::parser::{self, CloseResponse, ConnectResponse, ReadResponse, WriteResponse};
-use crate::transport::{Cs, DriverState};
+use crate::transport::DriverState;
 use core::net::SocketAddr;
-use embedded_hal::digital::{InputPin, OutputPin};
-use embedded_hal_async::{digital::Wait, spi::*};
 
-impl<SPI, CS, RESET, WAKEUP, READY> DriverState<SPI, CS, RESET, WAKEUP, READY>
+impl<B> DriverState<B>
 where
-    SPI: SpiBus<u8>,
-    CS: OutputPin,
-    RESET: OutputPin,
-    WAKEUP: OutputPin,
-    READY: InputPin + Wait,
+    B: Bus,
 {
     pub(crate) fn is_connected(&mut self, handle: u8) -> Result<bool, SocketError> {
         Ok(self.socket_pool.is_connected(handle))
@@ -79,23 +74,11 @@ where
                     (&prefix[..], &buf[1..to_send])
                 };
 
-                self.wait_ready()
+                trace!("Writing {} and {} bytes", prefix.len(), data.len());
+                self.bus
+                    .write(&[prefix, data])
                     .await
                     .map_err(|_| SocketError::WriteError)?;
-
-                {
-                    let _cs = Cs::new(&mut self.cs).map_err(|_| SocketError::WriteError)?;
-
-                    trace!("Writing prefix of {} bytes", prefix.len());
-                    Self::write_words(&mut self.spi, prefix)
-                        .await
-                        .map_err(|_| SocketError::WriteError)?;
-
-                    trace!("Writing data of {} bytes", data.len());
-                    Self::write_words(&mut self.spi, data)
-                        .await
-                        .map_err(|_| SocketError::WriteError)?;
-                }
 
                 let response = self
                     .receive(&mut response)
@@ -134,33 +117,11 @@ where
                 .await?;
             self.at(command!(8, "R3=1"), &mut response, err).await?;
 
-            self.wait_ready().await.map_err(|_| {
+            // The read command goes out alone: the reply is the data.
+            self.bus.write(&[b"R0\x0D\x0A"]).await.map_err(|_| {
                 debug!("[{}] READ 4", handle);
                 SocketError::ReadError
             })?;
-
-            {
-                let _cs = Cs::new(&mut self.cs).map_err(|_| {
-                    debug!("[{}] READ 5", handle);
-                    SocketError::ReadError
-                })?;
-
-                let mut xfer = *b"0R";
-                Self::spi_transfer(&mut self.spi, &mut xfer, b"0R")
-                    .await
-                    .map_err(|_| {
-                        debug!("[{}] READ 6", handle);
-                        SocketError::ReadError
-                    })?;
-
-                xfer = *b"\n\r";
-                Self::spi_transfer(&mut self.spi, &mut xfer, b"\n\r")
-                    .await
-                    .map_err(|_| {
-                        debug!("[{}] READ 7", handle);
-                        SocketError::ReadError
-                    })?;
-            }
 
             trace!(
                 "Receiving {} bytes, total buffer size is {}, pos is {}",

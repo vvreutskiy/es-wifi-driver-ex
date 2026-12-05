@@ -13,6 +13,7 @@ macro_rules! command {
     })
 }
 
+mod bus;
 mod error;
 mod fmt;
 mod parser;
@@ -23,50 +24,40 @@ mod tcp;
 mod transport;
 mod wifi;
 
+pub use bus::{Bus, PinError, Pins};
 pub use error::{Error, JoinError, SocketError};
 pub use server::EsWifiListener;
 pub use socket::EsWifiSocket;
 
 use transport::DriverState;
 
-use embedded_hal::digital::{InputPin, OutputPin};
-
 use {
     core::cell::Cell,
     embassy_sync::{blocking_mutex::raw::NoopRawMutex, channel::Channel},
     embassy_time::{Duration, Timer, with_timeout},
-    embedded_hal_async::{digital::Wait, spi::*},
     futures_intrusive::sync::LocalMutex,
 };
 
 type DriverMutex = NoopRawMutex;
 
 /// eS-WiFi driver.
-pub struct EsWifi<SPI, CS, RESET, WAKEUP, READY>
+pub struct EsWifi<B>
 where
-    SPI: SpiBus<u8>,
-    CS: OutputPin,
-    RESET: OutputPin,
-    WAKEUP: OutputPin,
-    READY: InputPin + Wait,
+    B: Bus,
 {
-    pub(crate) adapter: LocalMutex<DriverState<SPI, CS, RESET, WAKEUP, READY>>,
+    pub(crate) adapter: LocalMutex<DriverState<B>>,
     pub(crate) control: Channel<DriverMutex, Control, 4>,
     /// Bit n is set when the server on socket n has been dropped and not yet stopped.
     pub(crate) stop_pending: Cell<u8>,
 }
 
-impl<SPI, CS, RESET, WAKEUP, READY> EsWifi<SPI, CS, RESET, WAKEUP, READY>
+impl<B> EsWifi<B>
 where
-    SPI: SpiBus<u8>,
-    CS: OutputPin,
-    RESET: OutputPin,
-    WAKEUP: OutputPin,
-    READY: InputPin + Wait,
+    B: Bus,
 {
     /// Create a new instance of the driver.
-    pub fn new(spi: SPI, cs: CS, reset: RESET, wakeup: WAKEUP, ready: READY) -> Self {
-        let state = DriverState::new(spi, cs, reset, wakeup, ready);
+    pub fn new(bus: B) -> Self {
+        let state = DriverState::new(bus);
         Self {
             adapter: LocalMutex::new(state, true),
             control: Channel::new(),
@@ -80,13 +71,9 @@ where
         Ok(handle)
     }
 
-    pub(crate) async fn reset(
-        &self,
-        ssid: &str,
-        psk: &str,
-    ) -> Result<(), Error<SPI::Error, CS::Error, RESET::Error, READY::Error>> {
+    pub(crate) async fn reset(&self, ssid: &str, psk: &str) -> Result<(), Error<B::Error>> {
         let mut adapter = self.adapter.lock().await;
-        adapter.start().await?;
+        adapter.start().await.map_err(Error::Bus)?;
         debug!("Joining WiFi network...");
         adapter.join_wep(ssid, psk).await.map_err(Error::Join)?;
         debug!("WiFi network joined");
@@ -95,11 +82,7 @@ where
     }
 
     /// Run driver stack
-    pub async fn run(
-        &self,
-        ssid: &str,
-        psk: &str,
-    ) -> Result<(), Error<SPI::Error, CS::Error, RESET::Error, READY::Error>> {
+    pub async fn run(&self, ssid: &str, psk: &str) -> Result<(), Error<B::Error>> {
         self.reset(ssid, psk).await?;
         loop {
             match self.control.receive().await {

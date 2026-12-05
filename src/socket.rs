@@ -1,39 +1,29 @@
+use crate::bus::Bus;
 use crate::error::SocketError;
 use crate::{Control, EsWifi};
 use core::net::SocketAddr;
 use embassy_sync::channel::DynamicSender;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
-use embedded_hal::digital::{InputPin, OutputPin};
-use embedded_hal_async::{digital::Wait, spi::*};
 
 /// Socket representing a single connection.
-pub struct EsWifiSocket<'a, SPI, CS, RESET, WAKEUP, READY>
+pub struct EsWifiSocket<'a, B>
 where
-    SPI: SpiBus<u8> + 'a,
-    CS: OutputPin + 'a,
-    RESET: OutputPin + 'a,
-    WAKEUP: OutputPin + 'a,
-    READY: InputPin + Wait + 'a,
+    B: Bus + 'a,
 {
     pub(crate) handle: u8,
-    pub(crate) adapter: &'a EsWifi<SPI, CS, RESET, WAKEUP, READY>,
+    pub(crate) adapter: &'a EsWifi<B>,
     pub(crate) control: DynamicSender<'a, Control>,
     pub(crate) connect_timeout: Duration,
     pub(crate) server: bool,
 }
 
-impl<SPI, CS, RESET, WAKEUP, READY> embedded_nal_async::TcpConnect
-    for EsWifi<SPI, CS, RESET, WAKEUP, READY>
+impl<B> embedded_nal_async::TcpConnect for EsWifi<B>
 where
-    SPI: SpiBus<u8>,
-    CS: OutputPin,
-    RESET: OutputPin,
-    WAKEUP: OutputPin,
-    READY: InputPin + Wait,
+    B: Bus,
 {
     type Error = SocketError;
     type Connection<'m>
-        = EsWifiSocket<'m, SPI, CS, RESET, WAKEUP, READY>
+        = EsWifiSocket<'m, B>
     where
         Self: 'm;
 
@@ -54,13 +44,9 @@ where
     }
 }
 
-impl<'a, SPI, CS, RESET, WAKEUP, READY> EsWifiSocket<'a, SPI, CS, RESET, WAKEUP, READY>
+impl<'a, B> EsWifiSocket<'a, B>
 where
-    SPI: SpiBus<u8> + 'a,
-    CS: OutputPin + 'a,
-    RESET: OutputPin + 'a,
-    WAKEUP: OutputPin + 'a,
-    READY: InputPin + Wait + 'a,
+    B: Bus + 'a,
 {
     async fn connect(&mut self, remote: SocketAddr) -> Result<(), SocketError> {
         let timeout = Instant::now() + self.connect_timeout;
@@ -83,14 +69,9 @@ where
     }
 }
 
-impl<'a, SPI, CS, RESET, WAKEUP, READY> embedded_io_async::ErrorType
-    for EsWifiSocket<'a, SPI, CS, RESET, WAKEUP, READY>
+impl<'a, B> embedded_io_async::ErrorType for EsWifiSocket<'a, B>
 where
-    SPI: SpiBus<u8> + 'a,
-    CS: OutputPin + 'a,
-    RESET: OutputPin + 'a,
-    WAKEUP: OutputPin + 'a,
-    READY: InputPin + Wait + 'a,
+    B: Bus + 'a,
 {
     type Error = SocketError;
 }
@@ -101,14 +82,9 @@ impl embedded_io::Error for SocketError {
     }
 }
 
-impl<'a, SPI, CS, RESET, WAKEUP, READY> embedded_io_async::Write
-    for EsWifiSocket<'a, SPI, CS, RESET, WAKEUP, READY>
+impl<'a, B> embedded_io_async::Write for EsWifiSocket<'a, B>
 where
-    SPI: SpiBus<u8> + 'a,
-    CS: OutputPin + 'a,
-    RESET: OutputPin + 'a,
-    WAKEUP: OutputPin + 'a,
-    READY: InputPin + Wait + 'a,
+    B: Bus + 'a,
 {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
         let mut adapter = self.adapter.adapter.lock().await;
@@ -120,14 +96,9 @@ where
     }
 }
 
-impl<'a, SPI, CS, RESET, WAKEUP, READY> embedded_io_async::Read
-    for EsWifiSocket<'a, SPI, CS, RESET, WAKEUP, READY>
+impl<'a, B> embedded_io_async::Read for EsWifiSocket<'a, B>
 where
-    SPI: SpiBus<u8> + 'a,
-    CS: OutputPin + 'a,
-    RESET: OutputPin + 'a,
-    WAKEUP: OutputPin + 'a,
-    READY: InputPin + Wait + 'a,
+    B: Bus + 'a,
 {
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
         if buf.is_empty() {
@@ -148,13 +119,9 @@ where
     }
 }
 
-impl<'a, SPI, CS, RESET, WAKEUP, READY> Drop for EsWifiSocket<'a, SPI, CS, RESET, WAKEUP, READY>
+impl<'a, B> Drop for EsWifiSocket<'a, B>
 where
-    SPI: SpiBus<u8> + 'a,
-    CS: OutputPin + 'a,
-    RESET: OutputPin + 'a,
-    WAKEUP: OutputPin + 'a,
-    READY: InputPin + Wait + 'a,
+    B: Bus + 'a,
 {
     fn drop(&mut self) {
         // The listener owns the socket of an accepted client.

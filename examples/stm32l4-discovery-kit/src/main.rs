@@ -35,7 +35,7 @@ pub type WifiWake = Output<'static>;
 pub type WifiReset = Output<'static>;
 pub type WifiCs = Output<'static>;
 pub type WifiReady = ExtiInput<'static, Async>;
-pub type WifiAdapter = EsWifi<Spi, WifiCs, WifiReset, WifiWake, WifiReady>;
+pub type WifiAdapter = EsWifi<Pins<Spi, WifiCs, WifiReset, WifiWake, WifiReady>>;
 
 #[embassy_executor::main]
 async fn main(spawner: embassy_executor::Spawner) {
@@ -59,7 +59,7 @@ async fn main(spawner: embassy_executor::Spawner) {
     let cs = Output::new(p.PE0, Level::High, Speed::VeryHigh);
     let ready = ExtiInput::new(p.PE1, p.EXTI1, Pull::Up, Irqs);
 
-    let adapter = WifiAdapter::new(spi, cs, reset, wake, ready);
+    let adapter = WifiAdapter::new(Pins::new(spi, cs, reset, wake, ready));
     static NETWORK: StaticCell<WifiAdapter> = StaticCell::new();
     let network = NETWORK.init(adapter);
 

@@ -1,17 +1,12 @@
+use crate::bus::Bus;
 use crate::error::JoinError;
 use crate::parser::{self, JoinResponse};
 use crate::transport::DriverState;
 use core::net::IpAddr;
-use embedded_hal::digital::{InputPin, OutputPin};
-use embedded_hal_async::{digital::Wait, spi::*};
 
-impl<SPI, CS, RESET, WAKEUP, READY> DriverState<SPI, CS, RESET, WAKEUP, READY>
+impl<B> DriverState<B>
 where
-    SPI: SpiBus<u8>,
-    CS: OutputPin,
-    RESET: OutputPin,
-    WAKEUP: OutputPin,
-    READY: InputPin + Wait,
+    B: Bus,
 {
     pub(crate) async fn join_wep(
         &mut self,

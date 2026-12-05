@@ -1,3 +1,4 @@
+use crate::bus::Bus;
 use crate::error::SocketError;
 use crate::socket::EsWifiSocket;
 use crate::transport::DriverState;
@@ -5,16 +6,10 @@ use crate::{Control, EsWifi, parser};
 use core::net::SocketAddr;
 use embassy_sync::channel::DynamicSender;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
-use embedded_hal::digital::{InputPin, OutputPin};
-use embedded_hal_async::{digital::Wait, spi::*};
 
-impl<SPI, CS, RESET, WAKEUP, READY> DriverState<SPI, CS, RESET, WAKEUP, READY>
+impl<B> DriverState<B>
 where
-    SPI: SpiBus<u8>,
-    CS: OutputPin,
-    RESET: OutputPin,
-    WAKEUP: OutputPin,
-    READY: InputPin + Wait,
+    B: Bus,
 {
     pub(crate) async fn listen(&mut self, handle: u8, port: u16) -> Result<(), SocketError> {
         let err = SocketError::ListenError;
@@ -64,20 +59,13 @@ where
     }
 }
 
-impl<SPI, CS, RESET, WAKEUP, READY> EsWifi<SPI, CS, RESET, WAKEUP, READY>
+impl<B> EsWifi<B>
 where
-    SPI: SpiBus<u8>,
-    CS: OutputPin,
-    RESET: OutputPin,
-    WAKEUP: OutputPin,
-    READY: InputPin + Wait,
+    B: Bus,
 {
     /// Stop the servers whose listener was dropped. A new `listen` must run it first,
     /// because the module has one server task and the old one would block the new one.
-    pub(crate) async fn stop_servers(
-        &self,
-        adapter: &mut DriverState<SPI, CS, RESET, WAKEUP, READY>,
-    ) {
+    pub(crate) async fn stop_servers(&self, adapter: &mut DriverState<B>) {
         for handle in 0..4u8 {
             if self.stop_pending.get() & (1 << handle) != 0 {
                 self.stop_pending
@@ -89,22 +77,15 @@ where
     }
 }
 
-impl<SPI, CS, RESET, WAKEUP, READY> EsWifi<SPI, CS, RESET, WAKEUP, READY>
+impl<B> EsWifi<B>
 where
-    SPI: SpiBus<u8>,
-    CS: OutputPin,
-    RESET: OutputPin,
-    WAKEUP: OutputPin,
-    READY: InputPin + Wait,
+    B: Bus,
 {
     /// Start a TCP server on `port`. The module serves one client at a time. A second client
     /// connects, but it waits until the first client is gone.
     ///
     /// Waits until `run` has joined the network. Wrap the call in `with_timeout` to limit that wait.
-    pub async fn listen(
-        &self,
-        port: u16,
-    ) -> Result<EsWifiListener<'_, SPI, CS, RESET, WAKEUP, READY>, SocketError> {
+    pub async fn listen(&self, port: u16) -> Result<EsWifiListener<'_, B>, SocketError> {
         let (handle, generation) = loop {
             {
                 let mut adapter = self.adapter.lock().await;
@@ -133,28 +114,20 @@ where
 }
 
 /// A TCP server socket, created with [`EsWifi::listen`]. Dropping it stops the server.
-pub struct EsWifiListener<'a, SPI, CS, RESET, WAKEUP, READY>
+pub struct EsWifiListener<'a, B>
 where
-    SPI: SpiBus<u8> + 'a,
-    CS: OutputPin + 'a,
-    RESET: OutputPin + 'a,
-    WAKEUP: OutputPin + 'a,
-    READY: InputPin + Wait + 'a,
+    B: Bus + 'a,
 {
     handle: u8,
     generation: u32,
     served: bool,
-    adapter: &'a EsWifi<SPI, CS, RESET, WAKEUP, READY>,
+    adapter: &'a EsWifi<B>,
     control: DynamicSender<'a, Control>,
 }
 
-impl<'a, SPI, CS, RESET, WAKEUP, READY> EsWifiListener<'a, SPI, CS, RESET, WAKEUP, READY>
+impl<'a, B> EsWifiListener<'a, B>
 where
-    SPI: SpiBus<u8> + 'a,
-    CS: OutputPin + 'a,
-    RESET: OutputPin + 'a,
-    WAKEUP: OutputPin + 'a,
-    READY: InputPin + Wait + 'a,
+    B: Bus + 'a,
 {
     /// Wait up to `timeout` for a client. Returns the socket of the client and its address.
     ///
@@ -166,7 +139,7 @@ where
     pub async fn accept(
         &mut self,
         timeout: Duration,
-    ) -> Result<(EsWifiSocket<'_, SPI, CS, RESET, WAKEUP, READY>, SocketAddr), SocketError> {
+    ) -> Result<(EsWifiSocket<'_, B>, SocketAddr), SocketError> {
         let deadline = Instant::now() + timeout;
         if self.served {
             let mut adapter = self.adapter.adapter.lock().await;
@@ -202,13 +175,9 @@ where
     }
 }
 
-impl<'a, SPI, CS, RESET, WAKEUP, READY> Drop for EsWifiListener<'a, SPI, CS, RESET, WAKEUP, READY>
+impl<'a, B> Drop for EsWifiListener<'a, B>
 where
-    SPI: SpiBus<u8> + 'a,
-    CS: OutputPin + 'a,
-    RESET: OutputPin + 'a,
-    WAKEUP: OutputPin + 'a,
-    READY: InputPin + Wait + 'a,
+    B: Bus + 'a,
 {
     fn drop(&mut self) {
         self.adapter
