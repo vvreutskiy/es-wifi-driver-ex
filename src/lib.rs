@@ -11,13 +11,13 @@ use embedded_hal::digital::{InputPin, OutputPin};
 
 use {
     core::fmt::{Debug, Write as FmtWrite},
+    core::net::{IpAddr, SocketAddr},
     embassy_sync::{
         blocking_mutex::raw::NoopRawMutex,
         channel::{Channel, DynamicSender},
     },
-    embassy_time::{block_for, with_timeout, Duration, Instant, Timer},
+    embassy_time::{Duration, Instant, Timer, block_for, with_timeout},
     embedded_hal_async::{digital::Wait, spi::*},
-    core::net::{IpAddr, SocketAddr},
     futures_intrusive::sync::LocalMutex,
     heapless::String,
     parser::{CloseResponse, ConnectResponse, JoinResponse, ReadResponse, WriteResponse},
@@ -520,143 +520,124 @@ where
     }
 
     async fn read(&mut self, handle: u8, buf: &mut [u8]) -> Result<usize, SocketError> {
-        let mut pos = 0;
+        let pos = 0;
         //let buf_len = buf.len();
-        loop {
-            let result = async {
-                let mut response = [0u8; 1470];
+        let result = async {
+            let mut response = [0u8; 1470];
 
-                self.send_string(command!(8, "P0={}", handle), &mut response)
-                    .await
-                    .map_err(|_| {
-                        debug!("[{}] READ 1", handle);
-                        SocketError::ReadError
-                    })?;
-
-                let maxlen = buf.len() - pos;
-                let len = core::cmp::min(response.len() - 10, maxlen);
-
-                self.send_string(command!(16, "R1={}", len), &mut response)
-                    .await
-                    .map_err(|_| {
-                        debug!("[{}] READ 2", handle);
-                        SocketError::ReadError
-                    })?;
-
-                /*
-                self.send_string(&command!(8, "R2=10000"), &mut response)
-                    .await
-                    .map_err(|_| SocketError::ReadError)?;
-                */
-
-                self.send_string(command!(8, "R3=1"), &mut response)
-                    .await
-                    .map_err(|_| {
-                        debug!("[{}] READ 3", handle);
-                        SocketError::ReadError
-                    })?;
-
-                self.wait_ready().await.map_err(|_| {
-                    debug!("[{}] READ 4", handle);
+            self.send_string(command!(8, "P0={}", handle), &mut response)
+                .await
+                .map_err(|_| {
+                    debug!("[{}] READ 1", handle);
                     SocketError::ReadError
                 })?;
 
-                {
-                    let _cs = Cs::new(&mut self.cs).map_err(|_| {
-                        debug!("[{}] READ 5", handle);
-                        SocketError::ReadError
-                    })?;
+            let maxlen = buf.len() - pos;
+            let len = core::cmp::min(response.len() - 10, maxlen);
 
-                    let mut xfer = [b'0', b'R'];
-                    Self::spi_transfer(&mut self.spi, &mut xfer, &[b'0', b'R'])
-                        .await
-                        .map_err(|_| {
-                            debug!("[{}] READ 6", handle);
-                            SocketError::ReadError
-                        })?;
-
-                    xfer = [b'\n', b'\r'];
-                    Self::spi_transfer(&mut self.spi, &mut xfer, &[b'\n', b'\r'])
-                        .await
-                        .map_err(|_| {
-                            debug!("[{}] READ 7", handle);
-                            SocketError::ReadError
-                        })?;
-                }
-
-                trace!(
-                    "Receiving {} bytes, total buffer size is {}, pos is {}",
-                    len,
-                    buf.len(),
-                    pos
-                );
-                let response = self.receive(&mut response).await.map_err(|_| {
-                    debug!("[{}] READ 8", handle);
+            self.send_string(command!(16, "R1={}", len), &mut response)
+                .await
+                .map_err(|_| {
+                    debug!("[{}] READ 2", handle);
                     SocketError::ReadError
                 })?;
 
-                trace!("Response is {} bytes", response.len());
-                //trace!("{:02x}", response);
+            /*
+            self.send_string(&command!(8, "R2=10000"), &mut response)
+                .await
+                .map_err(|_| SocketError::ReadError)?;
+            */
 
-                match parser::parse_response(&response) {
-                    Ok((_, ReadResponse::Ok(data))) => {
-                        if pos + data.len() > buf.len() {
-                            trace!(
-                                "Buf len is {}, pos is {}, Len is {}, data len is {}",
-                                buf.len(),
-                                pos,
-                                len,
-                                data.len()
-                            );
-                            if let Ok(s) = core::str::from_utf8(&data) {
-                                trace!("response parsed:  {:?}", s);
-                            }
-                            trace!("response raw data: {:?}", response);
-                            Err(SocketError::ReadError)
-                        } else {
-                            for (i, b) in data.iter().enumerate() {
-                                buf[pos + i] = *b;
-                            }
-                            trace!("Read {} bytes", data.len());
-                            Ok(data.len())
-                        }
-                    }
-                    Ok((_, ReadResponse::Err)) => {
-                        trace!("[{}] READ 9 ReadResponse::Err", handle);
-                        //      warn!("response raw data: {:02x}", response);
-                        Err(SocketError::ReadError)
-                    }
-                    _ => {
-                        warn!("[{}] READ 9 parse error", handle);
-                        if let Ok(s) = core::str::from_utf8(&response[..]) {
+            self.send_string(command!(8, "R3=1"), &mut response)
+                .await
+                .map_err(|_| {
+                    debug!("[{}] READ 3", handle);
+                    SocketError::ReadError
+                })?;
+
+            self.wait_ready().await.map_err(|_| {
+                debug!("[{}] READ 4", handle);
+                SocketError::ReadError
+            })?;
+
+            {
+                let _cs = Cs::new(&mut self.cs).map_err(|_| {
+                    debug!("[{}] READ 5", handle);
+                    SocketError::ReadError
+                })?;
+
+                let mut xfer = [b'0', b'R'];
+                Self::spi_transfer(&mut self.spi, &mut xfer, &[b'0', b'R'])
+                    .await
+                    .map_err(|_| {
+                        debug!("[{}] READ 6", handle);
+                        SocketError::ReadError
+                    })?;
+
+                xfer = [b'\n', b'\r'];
+                Self::spi_transfer(&mut self.spi, &mut xfer, &[b'\n', b'\r'])
+                    .await
+                    .map_err(|_| {
+                        debug!("[{}] READ 7", handle);
+                        SocketError::ReadError
+                    })?;
+            }
+
+            trace!(
+                "Receiving {} bytes, total buffer size is {}, pos is {}",
+                len,
+                buf.len(),
+                pos
+            );
+            let response = self.receive(&mut response).await.map_err(|_| {
+                debug!("[{}] READ 8", handle);
+                SocketError::ReadError
+            })?;
+
+            trace!("Response is {} bytes", response.len());
+            //trace!("{:02x}", response);
+
+            match parser::parse_response(&response) {
+                Ok((_, ReadResponse::Ok(data))) => {
+                    if pos + data.len() > buf.len() {
+                        trace!(
+                            "Buf len is {}, pos is {}, Len is {}, data len is {}",
+                            buf.len(),
+                            pos,
+                            len,
+                            data.len()
+                        );
+                        if let Ok(s) = core::str::from_utf8(&data) {
                             trace!("response parsed:  {:?}", s);
                         }
                         trace!("response raw data: {:?}", response);
                         Err(SocketError::ReadError)
-                    }
-                }
-            }
-            .await;
-
-            match result {
-                Ok(len) => {
-                    pos += len;
-                    // Return as soon as some data arrived. A further read would wait for the
-                    // module read timeout (R2, 5 s by default). An empty read means "no data yet",
-                    // so keep waiting: Ok(0) would mean end of stream.
-                    if pos > 0 {
-                        return Ok(pos);
-                    }
-                }
-                Err(e) => {
-                    if pos == 0 {
-                        return Err(e);
                     } else {
-                        return Ok(pos);
+                        for (i, b) in data.iter().enumerate() {
+                            buf[pos + i] = *b;
+                        }
+                        trace!("Read {} bytes", data.len());
+                        Ok(data.len())
                     }
+                }
+                Ok((_, ReadResponse::Err)) => {
+                    trace!("[{}] READ 9 ReadResponse::Err", handle);
+                    //      warn!("response raw data: {:02x}", response);
+                    Err(SocketError::ReadError)
+                }
+                _ => {
+                    warn!("[{}] READ 9 parse error", handle);
+                    if let Ok(s) = core::str::from_utf8(&response[..]) {
+                        trace!("response parsed:  {:?}", s);
+                    }
+                    trace!("response raw data: {:?}", response);
+                    Err(SocketError::ReadError)
                 }
             }
         }
+        .await;
+
+        result
     }
 
     async fn close(&mut self, handle: u8) -> Result<(), SocketError> {
@@ -825,9 +806,15 @@ where
     READY: InputPin + Wait,
 {
     type Error = SocketError;
-    type Connection<'m> = EsWifiSocket<'m, SPI, CS, RESET, WAKEUP, READY> where Self: 'm;
+    type Connection<'m>
+        = EsWifiSocket<'m, SPI, CS, RESET, WAKEUP, READY>
+    where
+        Self: 'm;
 
-    async fn connect<'m>(&'m self, remote: SocketAddr) -> Result<Self::Connection<'m>, Self::Error> {
+    async fn connect<'m>(
+        &'m self,
+        remote: SocketAddr,
+    ) -> Result<Self::Connection<'m>, Self::Error> {
         let handle = self.new_socket().await?;
         let mut socket = EsWifiSocket {
             handle,
@@ -916,8 +903,21 @@ where
     READY: InputPin + Wait + 'a,
 {
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
-        let mut adapter = self.adapter.adapter.lock().await;
-        adapter.read(self.handle, buf).await
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        // Lock for one read at a time: an empty read waits for the module read timeout,
+        // and other sockets must get the adapter between reads. Ok(0) would mean end of
+        // stream, so keep waiting until some data arrives.
+        loop {
+            let n = {
+                let mut adapter = self.adapter.adapter.lock().await;
+                adapter.read(self.handle, buf).await?
+            };
+            if n > 0 {
+                return Ok(n);
+            }
+        }
     }
 }
 
