@@ -5,18 +5,13 @@ use core::task::{Context, Poll, Waker};
 
 use heapless::spsc::Queue;
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Default)]
 enum SocketState {
     HalfClosed,
+    #[default]
     Closed,
     Open,
     Connected,
-}
-
-impl Default for SocketState {
-    fn default() -> Self {
-        Self::Closed
-    }
 }
 
 pub(crate) struct SocketPool {
@@ -32,23 +27,23 @@ impl SocketPool {
         }
     }
 
-    pub(crate) async fn open<'a>(&'a self) -> Result<u8, ()> {
+    pub(crate) async fn open(&self) -> Result<u8, ()> {
         OpenFuture::new(self).await
     }
 
-    pub(crate) fn set_connected<'a>(&'a self, socket: u8) {
+    pub(crate) fn set_connected(&self, socket: u8) {
         let mut sockets = self.sockets.borrow_mut();
         let index = socket as usize;
         sockets[index] = SocketState::Connected;
     }
 
-    pub(crate) fn is_connected<'a>(&'a self, socket: u8) -> bool {
+    pub(crate) fn is_connected(&self, socket: u8) -> bool {
         let sockets = self.sockets.borrow();
         let index = socket as usize;
         SocketState::Connected == sockets[index]
     }
 
-    pub(crate) fn close<'a>(&'a self, socket: u8) {
+    pub(crate) fn close(&self, socket: u8) {
         let mut sockets = self.sockets.borrow_mut();
         let index = socket as usize;
         match sockets[index] {
@@ -69,8 +64,7 @@ impl SocketPool {
         let available = sockets
             .iter()
             .enumerate()
-            .filter(|e| matches!(e, (_, SocketState::Closed)))
-            .next();
+            .find(|e| matches!(e, (_, SocketState::Closed)));
 
         if let Some((index, _)) = available {
             sockets[index] = SocketState::Open;

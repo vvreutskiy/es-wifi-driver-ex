@@ -30,12 +30,12 @@ bind_interrupts!(struct Irqs {
 });
 
 // Makes it simpler to use the type:
-type SPI = spi::Spi<'static, Async, spi::mode::Master>;
+type Spi = spi::Spi<'static, Async, spi::mode::Master>;
 pub type WifiWake = Output<'static>;
 pub type WifiReset = Output<'static>;
 pub type WifiCs = Output<'static>;
 pub type WifiReady = ExtiInput<'static, Async>;
-pub type WifiAdapter = EsWifi<SPI, WifiCs, WifiReset, WifiWake, WifiReady>;
+pub type WifiAdapter = EsWifi<Spi, WifiCs, WifiReset, WifiWake, WifiReady>;
 
 #[embassy_executor::main]
 async fn main(spawner: embassy_executor::Spawner) {

@@ -218,7 +218,7 @@ where
             }
         }
 
-        let needle = &[b'\r', b'\n', b'>', b' '];
+        let needle = b"\r\n> ";
 
         if !response[0..pos].starts_with(needle) {
             info!(
@@ -262,7 +262,7 @@ where
 
         //info!("[[{}]]", response);
 
-        let parse_result = parser::join_response(&response);
+        let parse_result = parser::join_response(response);
 
         match parse_result {
             Ok((_, response)) => match response {
@@ -281,7 +281,7 @@ where
         mut command: String<N>,
         response: &'m mut [u8],
     ) -> Result<&'m [u8], Error<SPI::Error, CS::Error, RESET::Error, READY::Error>> {
-        if command.len() % 2 != 0 {
+        if !command.len().is_multiple_of(2) {
             command.push('\n').unwrap();
         }
         self.send(command.as_bytes(), response).await
@@ -349,14 +349,12 @@ where
                 block_for(Duration::from_micros(1));
             }
 
-            if !self.ready.is_high().map_err(Error::READY)? {
-                if xfer[0] == NAK {
-                    if xfer[1] != NAK {
-                        response[pos] = xfer[1];
-                        pos += 1;
-                    }
-                    break;
+            if !self.ready.is_high().map_err(Error::READY)? && xfer[0] == NAK {
+                if xfer[1] != NAK {
+                    response[pos] = xfer[1];
+                    pos += 1;
                 }
+                break;
             }
             response[pos] = xfer[1];
             pos += 1;
@@ -445,7 +443,8 @@ where
 
     async fn connect(&mut self, handle: u8, remote: SocketAddr) -> Result<(), SocketError> {
         let mut response = [0u8; 1024];
-        let result = async {
+
+        async {
             self.send_string(command!(8, "P0={}", handle), &mut response)
                 .await
                 .map_err(|_| {
@@ -490,7 +489,7 @@ where
                     SocketError::ConnectError
                 })?;
 
-            match parser::connect_response(&response) {
+            match parser::connect_response(response) {
                 Ok((_, ConnectResponse::Ok)) => {
                     self.socket_pool.set_connected(handle);
                     Ok(())
@@ -505,8 +504,7 @@ where
                 }
             }
         }
-        .await;
-        result
+        .await
     }
 
     async fn write(&mut self, handle: u8, buf: &[u8]) -> Result<usize, SocketError> {
@@ -586,7 +584,7 @@ where
                     Ok(len)
                 } else {
                     trace!("Error reading response");
-                    trace!("response:  {:?}", core::str::from_utf8(&response).unwrap());
+                    trace!("response:  {:?}", core::str::from_utf8(response).unwrap());
                     Err(SocketError::WriteError)
                 }
             }
@@ -598,7 +596,8 @@ where
     async fn read(&mut self, handle: u8, buf: &mut [u8]) -> Result<usize, SocketError> {
         let pos = 0;
         //let buf_len = buf.len();
-        let result = async {
+
+        async {
             let mut response = [0u8; 1470];
 
             self.send_string(command!(8, "P0={}", handle), &mut response)
@@ -642,16 +641,16 @@ where
                     SocketError::ReadError
                 })?;
 
-                let mut xfer = [b'0', b'R'];
-                Self::spi_transfer(&mut self.spi, &mut xfer, &[b'0', b'R'])
+                let mut xfer = *b"0R";
+                Self::spi_transfer(&mut self.spi, &mut xfer, b"0R")
                     .await
                     .map_err(|_| {
                         debug!("[{}] READ 6", handle);
                         SocketError::ReadError
                     })?;
 
-                xfer = [b'\n', b'\r'];
-                Self::spi_transfer(&mut self.spi, &mut xfer, &[b'\n', b'\r'])
+                xfer = *b"\n\r";
+                Self::spi_transfer(&mut self.spi, &mut xfer, b"\n\r")
                     .await
                     .map_err(|_| {
                         debug!("[{}] READ 7", handle);
@@ -673,7 +672,7 @@ where
             trace!("Response is {} bytes", response.len());
             //trace!("{:02x}", response);
 
-            match parser::parse_response(&response) {
+            match parser::parse_response(response) {
                 Ok((_, ReadResponse::Ok(data))) => {
                     if pos + data.len() > buf.len() {
                         trace!(
@@ -683,7 +682,7 @@ where
                             len,
                             data.len()
                         );
-                        if let Ok(s) = core::str::from_utf8(&data) {
+                        if let Ok(s) = core::str::from_utf8(data) {
                             trace!("response parsed:  {:?}", s);
                         }
                         trace!("response raw data: {:?}", response);
@@ -703,7 +702,7 @@ where
                 }
                 _ => {
                     warn!("[{}] READ 9 parse error", handle);
-                    if let Ok(s) = core::str::from_utf8(&response[..]) {
+                    if let Ok(s) = core::str::from_utf8(response) {
                         trace!("response parsed:  {:?}", s);
                     }
                     trace!("response raw data: {:?}", response);
@@ -711,9 +710,7 @@ where
                 }
             }
         }
-        .await;
-
-        result
+        .await
     }
 
     async fn close(&mut self, handle: u8) -> Result<(), SocketError> {
@@ -736,7 +733,7 @@ where
                 SocketError::CloseError
             })?;
 
-        match parser::close_response(&response) {
+        match parser::close_response(response) {
             Ok((_, CloseResponse::Ok)) => {
                 debug!("[{}] Connection closed", handle);
                 self.socket_pool.close(handle);
@@ -755,7 +752,7 @@ where
             Err(_) => {
                 debug!("[{}] Error2 closing connection", handle);
                 //info!("[{}] close response: {:x}", handle, response,);
-                if let Ok(s) = core::str::from_utf8(&response) {
+                if let Ok(s) = core::str::from_utf8(response) {
                     debug!("response parsed:  {:?}", s);
                 }
                 self.socket_pool.close(handle);
@@ -825,10 +822,7 @@ where
         let mut adapter = self.adapter.lock().await;
         adapter.start().await?;
         debug!("Joining WiFi network...");
-        adapter
-            .join_wep(ssid, psk)
-            .await
-            .map_err(|e| Error::Join(e))?;
+        adapter.join_wep(ssid, psk).await.map_err(Error::Join)?;
         debug!("WiFi network joined");
         adapter.joined = true;
         Ok(())
@@ -1134,7 +1128,7 @@ where
                     let socket = EsWifiSocket {
                         handle: self.handle,
                         adapter: self.adapter,
-                        control: self.control.clone(),
+                        control: self.control,
                         connect_timeout: Duration::from_secs(60),
                         server: true,
                     };
