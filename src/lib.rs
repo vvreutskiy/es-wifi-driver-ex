@@ -109,6 +109,21 @@ where
         self.adapter.lock().await.rssi().await
     }
 
+    /// Return the firmware and module information (command `I?`). Waits until `run` has
+    /// joined the network: before that, the module is not reset. Returns `ReadError` when
+    /// the command fails or the reply has a bad format.
+    pub async fn app_info(&self) -> Result<AppInfo, SocketError> {
+        loop {
+            {
+                let mut adapter = self.adapter.lock().await;
+                if adapter.joined {
+                    return adapter.app_info().await;
+                }
+            }
+            Timer::after(Duration::from_millis(100)).await;
+        }
+    }
+
     /// Leave the Wi-Fi network (command `CD`). Returns `CloseError` when the command fails.
     ///
     /// Listeners return `AcceptError` after this call, and `listen` waits until the network
@@ -164,6 +179,25 @@ where
             }
         }
     }
+}
+
+/// The reply of the `I?` command. Each text field has a maximum of 32 bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppInfo {
+    /// Product ID, for example `ISM43362-M3G-L44-SPI`.
+    pub product_id: heapless::String<32>,
+    /// Firmware revision, for example `C3.5.2.5.STM`.
+    pub firmware: heapless::String<32>,
+    /// API revision.
+    pub api: heapless::String<32>,
+    /// IP stack revision.
+    pub stack: heapless::String<32>,
+    /// RTOS revision.
+    pub rtos: heapless::String<32>,
+    /// CPU clock in Hz.
+    pub cpu_clock_hz: u32,
+    /// Product name, set with the `ZN` command. It can contain spaces.
+    pub product_name: heapless::String<32>,
 }
 
 pub(crate) enum Control {

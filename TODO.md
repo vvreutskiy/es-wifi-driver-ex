@@ -8,7 +8,7 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 1. DNS lookup: `D0=host`. Today `P3` needs a raw IP.
 2. UDP: send-to and receive-from (`P1`, `S3`, `R0`, then `P?` for the sender). Check the `P1` values in the manual first.
 3. TLS client: `PF`, `PG` for credentials, `P9` for the verification level.
-4. Network info and MAC: `C?`, `Z5`, `I?`.
+4. Network info and MAC: `C?`, `Z5`.
 5. Static IP and DNS: `C4`, `C6`–`C9`.
 6. Scan and all security types: `F0`, `C3=0..4`. Today only `C3=4` is sent.
 7. Send timeout: `S2=ms` before `S3`.

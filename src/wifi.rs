@@ -65,6 +65,13 @@ where
         Ok((rssi != 0).then_some(rssi))
     }
 
+    pub(crate) async fn app_info(&mut self) -> Result<crate::AppInfo, SocketError> {
+        let err = SocketError::ReadError;
+        let mut response = [0u8; 160];
+        let reply = self.at(command!(4, "I?"), &mut response, err).await?;
+        parser::i_info(reply).ok_or(err)
+    }
+
     pub(crate) async fn disconnect(&mut self) -> Result<(), SocketError> {
         // Also on an error: the link state is then unknown, so the driver treats it as left.
         self.joined = false;

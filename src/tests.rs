@@ -284,6 +284,52 @@ fn rssi_returns_none_when_not_associated() {
 }
 
 #[test]
+fn app_info_reads_the_module_information() {
+    // Captured from a B-L475E-IOT01A board (firmware C3.5.2.5).
+    let reply = b"\x0D\x0AISM43362-M3G-L44-SPI,C3.5.2.5.STM,v3.5.2,v1.4.0.rc1,v8.2.1,120000000,Inventek eS-WiFi\x0D\x0AOK\x0D\x0A> ";
+    let mut driver = driver(&[reply]);
+
+    let info = block_on(driver.app_info()).unwrap();
+
+    assert_eq!(info.firmware, "C3.5.2.5.STM");
+    assert_eq!(info.cpu_clock_hz, 120_000_000);
+    assert_eq!(info.product_name, "Inventek eS-WiFi");
+    assert_eq!(sent(&driver), ["I?\x0D\x0A"]);
+}
+
+#[test]
+fn app_info_fails_on_an_error_reply() {
+    let mut driver = driver(&[ERROR]);
+
+    let result = block_on(driver.app_info());
+
+    assert!(matches!(result, Err(SocketError::ReadError)));
+}
+
+#[test]
+fn app_info_fails_on_a_bus_error() {
+    let wifi = EsWifi::new(Mock::default());
+    block_on(wifi.adapter.lock()).joined = true;
+
+    let result = block_on(wifi.app_info());
+
+    assert!(matches!(result, Err(SocketError::ReadError)));
+}
+
+#[test]
+fn app_info_waits_for_the_join_and_sends_nothing_before() {
+    let wifi = EsWifi::new(Mock::default());
+
+    let result = block_on(select(
+        wifi.app_info(),
+        Timer::after(Duration::from_millis(300)),
+    ));
+
+    assert!(matches!(result, Either::Second(())));
+    assert!(block_on(wifi.adapter.lock()).bus.writes.is_empty());
+}
+
+#[test]
 fn disconnect_leaves_the_network_and_ends_the_listeners() {
     let mut driver = driver(&[b"\r\n\r\nOK\r\n> "]);
     driver.joined = true;

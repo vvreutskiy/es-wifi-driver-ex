@@ -1,7 +1,7 @@
 use nom::{
     IResult, Parser,
     branch::alt,
-    bytes::complete::{tag, take_until},
+    bytes::complete::{tag, take_till1, take_until},
     character::complete::char,
     character::streaming::{crlf, digit1},
     error::ErrorKind,
@@ -276,8 +276,65 @@ pub(crate) fn cr_rssi(reply: &[u8]) -> Option<i16> {
     core::str::from_utf8(value_line(reply)?).ok()?.parse().ok()
 }
 
+fn i_field(i: &[u8]) -> IResult<&[u8], &[u8]> {
+    let (i, field) = take_till1(|b| b == b',').parse(i)?;
+    let (i, _) = char(',')(i)?;
+    Ok((i, field))
+}
+
+fn i_string(field: &[u8]) -> Option<heapless::String<32>> {
+    heapless::String::try_from(core::str::from_utf8(field).ok()?).ok()
+}
+
+/// Parse the reply of `I?`: 7 fields, separated by commas, in this order: product ID,
+/// firmware, API, stack and RTOS revisions, CPU clock in Hz, product name.
+pub(crate) fn i_info(reply: &[u8]) -> Option<crate::AppInfo> {
+    let line = value_line(reply)?;
+    let (rest, (product_id, firmware, api, stack, rtos)) =
+        (i_field, i_field, i_field, i_field, i_field).parse(line).ok()?;
+    let (name, clock) = i_field(rest).ok()?;
+    Some(crate::AppInfo {
+        product_id: i_string(product_id)?,
+        firmware: i_string(firmware)?,
+        api: i_string(api)?,
+        stack: i_string(stack)?,
+        rtos: i_string(rtos)?,
+        cpu_clock_hz: core::str::from_utf8(clock).ok()?.parse().ok()?,
+        product_name: i_string(name)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
+
+    // Captured from a B-L475E-IOT01A board (firmware C3.5.2.5).
+    const I_REPLY: &[u8] = b"\x0D\x0AISM43362-M3G-L44-SPI,C3.5.2.5.STM,v3.5.2,v1.4.0.rc1,v8.2.1,120000000,Inventek eS-WiFi\x0D\x0AOK\x0D\x0A> ";
+
+    #[test]
+    fn test_i_info() {
+        let info = super::i_info(I_REPLY).unwrap();
+        assert_eq!(info.product_id, "ISM43362-M3G-L44-SPI");
+        assert_eq!(info.firmware, "C3.5.2.5.STM");
+        assert_eq!(info.api, "v3.5.2");
+        assert_eq!(info.stack, "v1.4.0.rc1");
+        assert_eq!(info.rtos, "v8.2.1");
+        assert_eq!(info.cpu_clock_hz, 120_000_000);
+        assert_eq!(info.product_name, "Inventek eS-WiFi");
+    }
+
+    #[test]
+    fn test_i_info_malformed() {
+        assert!(super::i_info(b"\x0D\x0A-1\x0D\x0AERROR\x0D\x0A> ").is_none());
+        // Too few fields.
+        assert!(super::i_info(b"\x0D\x0Aa,b,c,d,e,1\x0D\x0AOK\x0D\x0A> ").is_none());
+        // An empty field.
+        assert!(super::i_info(b"\x0D\x0Aa,,c,d,e,1,n\x0D\x0AOK\x0D\x0A> ").is_none());
+        // The clock is not a number.
+        assert!(super::i_info(b"\x0D\x0Aa,b,c,d,e,x,n\x0D\x0AOK\x0D\x0A> ").is_none());
+        // A field longer than 32 bytes.
+        let long = b"\x0D\x0Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,b,c,d,e,1,n\x0D\x0AOK\x0D\x0A> ";
+        assert!(super::i_info(long).is_none());
+    }
 
     // The CS and CR replies are inferred from the ST driver, not captured from a board.
     #[test]
