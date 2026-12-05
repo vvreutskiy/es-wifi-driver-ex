@@ -31,6 +31,7 @@ Lower value:
 
 ### Verify on hardware
 - `CS`, `CR` and `CD` work on the board (checked 2026-12-05): connected gives `true` and an RSSI of -62 dB, `CD` gives `Ok`, then `false` and `None`, and `rejoin` joins again.
+- Not checked: `system_settings` (`Z?`) on the board while joined. Log it in the client example and compare it with the capture (the capture was made when the module was not joined).
 - Not checked: the raw reply bytes, what `CD` does to open client sockets, and whether the module joins again by itself after `CD` (the `CC` auto-connect mode).
 
 ## Improvements
