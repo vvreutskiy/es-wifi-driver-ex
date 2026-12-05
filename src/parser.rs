@@ -276,6 +276,15 @@ pub(crate) fn cr_rssi(reply: &[u8]) -> Option<i16> {
     core::str::from_utf8(value_line(reply)?).ok()?.parse().ok()
 }
 
+/// Parse the reply of `D0`: one IPv4 address and nothing else, such as
+/// `\x0D\x0A8.6.112.0\x0D\x0AOK\x0D\x0A> `. An error reply or extra text gives `None`.
+pub(crate) fn d0_addr(reply: &[u8]) -> Option<Ipv4Addr> {
+    let line = reply
+        .strip_prefix(b"\x0D\x0A")?
+        .strip_suffix(b"\x0D\x0AOK\x0D\x0A> ")?;
+    core::str::from_utf8(line).ok()?.parse().ok()
+}
+
 fn i_field(i: &[u8]) -> IResult<&[u8], &[u8]> {
     let (i, field) = take_till1(|b| b == b',').parse(i)?;
     let (i, _) = char(',')(i)?;
@@ -344,6 +353,7 @@ pub(crate) fn z_settings(reply: &[u8]) -> Option<crate::SystemSettings> {
 
 #[cfg(test)]
 mod tests {
+    use core::net::Ipv4Addr;
 
     // Captured from a B-L475E-IOT01A board (firmware C3.5.2.5).
     const I_REPLY: &[u8] = b"\x0D\x0AISM43362-M3G-L44-SPI,C3.5.2.5.STM,v3.5.2,v1.4.0.rc1,v8.2.1,120000000,Inventek eS-WiFi\x0D\x0AOK\x0D\x0A> ";
@@ -433,6 +443,38 @@ mod tests {
         assert_eq!(super::cr_rssi(b"\r\n0\r\nOK\r\n> "), Some(0));
         assert_eq!(super::cr_rssi(b"\r\nabc\r\nOK\r\n> "), None);
         assert_eq!(super::cr_rssi(b"\r\n-1\r\nERROR\r\n> "), None);
+    }
+
+    // The D0 replies were captured from a B-L475E-IOT01A board (firmware C3.5.2.7), joined.
+    const D0_NAME: &[u8] = b"\x0D\x0A8.6.112.0\x0D\x0AOK\x0D\x0A> "; // D0=example.com
+    const D0_NOT_FOUND: &[u8] =
+        b"\x0D\x0A[DNS  LU] Host not found nonexistent.invalid\x0D\x0AERROR\x0D\x0A> ";
+    const D0_LITERAL: &[u8] = b"\x0D\x0A1.2.3.4\x0D\x0AOK\x0D\x0A> "; // D0=1.2.3.4
+    const D0_EMPTY: &[u8] = b"\x0D\x0A1.2.3.4,,,\x0D\x0AOK\x0D\x0A> "; // D0= (stale P3)
+
+    #[test]
+    fn test_d0_addr() {
+        assert_eq!(super::d0_addr(D0_NAME), Some(Ipv4Addr::new(8, 6, 112, 0)));
+        assert_eq!(super::d0_addr(D0_LITERAL), Some(Ipv4Addr::new(1, 2, 3, 4)));
+    }
+
+    #[test]
+    fn test_d0_addr_rejects_bad_replies() {
+        let bad: [&[u8]; 10] = [
+            D0_NOT_FOUND,
+            D0_EMPTY,
+            b"\x0D\x0A-1\x0D\x0AERROR\x0D\x0A> ",
+            b"\x0D\x0A[DNS  LU] 1.2.3.4\x0D\x0AOK\x0D\x0A> ",
+            b"\x0D\x0A1.2.3.4\x0D\x0A5.6.7.8\x0D\x0AOK\x0D\x0A> ",
+            b"\x0D\x0A256.1.1.1\x0D\x0AOK\x0D\x0A> ",
+            b"\x0D\x0A\x0D\x0AOK\x0D\x0A> ",
+            b"\x0D\x0A1.2.3.4\x0D\x0AOK",
+            b"\x0D\x0A1.2.3.4 \x0D\x0AOK\x0D\x0A> ",
+            b"\x0D\x0A 1.2.3.4\x0D\x0AOK\x0D\x0A> ",
+        ];
+        for reply in bad {
+            assert_eq!(super::d0_addr(reply), None, "{reply:?}");
+        }
     }
 
     // The replies below were captured from a B-L475E-IOT01A board (firmware C3.5.2.5).

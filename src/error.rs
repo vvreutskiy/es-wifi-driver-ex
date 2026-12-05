@@ -22,6 +22,8 @@ pub enum SocketError {
     AcceptError,
     /// Timeout waiting for a client
     Timeout,
+    /// The module could not resolve the name, or the request is not supported
+    DnsError,
 }
 
 /// Wi-Fi join errors

@@ -14,6 +14,7 @@ macro_rules! command {
 }
 
 mod bus;
+mod dns;
 mod error;
 mod fmt;
 mod parser;

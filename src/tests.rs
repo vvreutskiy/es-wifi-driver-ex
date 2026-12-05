@@ -7,7 +7,7 @@ use crate::transport::DriverState;
 use embassy_futures::block_on;
 use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, Timer};
-use embedded_nal_async::TcpConnect;
+use embedded_nal_async::{AddrType, Dns, TcpConnect};
 use std::collections::VecDeque;
 
 const OK: &[u8] = b"\r\nOK\r\n> ";
@@ -449,4 +449,136 @@ fn connect_waits_for_the_join_and_sends_nothing_before() {
     ));
     assert!(matches!(result, Either::First(Ok(_))));
     assert_eq!(block_on(wifi.adapter.lock()).bus.writes.len(), 5);
+}
+
+// The D0 replies were captured from a B-L475E-IOT01A board (firmware C3.5.2.7), joined.
+const D0_NAME: &[u8] = b"\x0D\x0A8.6.112.0\x0D\x0AOK\x0D\x0A> ";
+const D0_NOT_FOUND: &[u8] =
+    b"\x0D\x0A[DNS  LU] Host not found nonexistent.invalid\x0D\x0AERROR\x0D\x0A> ";
+
+/// An adapter that has joined, with the given replies.
+fn joined_wifi(replies: &[&[u8]]) -> EsWifi<Mock> {
+    let wifi = EsWifi::new(Mock {
+        replies: replies.iter().map(|reply| reply.to_vec()).collect(),
+        ..Mock::default()
+    });
+    block_on(wifi.adapter.lock()).joined = true;
+    wifi
+}
+
+#[test]
+fn dns_lookup_sends_the_host_and_returns_the_address() {
+    let mut driver = driver(&[D0_NAME]);
+
+    let ip = block_on(driver.dns_lookup("example.com")).unwrap();
+
+    assert_eq!(ip, core::net::Ipv4Addr::new(8, 6, 112, 0));
+    // The command has an odd length, so the driver adds an LF.
+    assert_eq!(sent(&driver), ["D0=example.com\x0D\x0A"]);
+}
+
+#[test]
+fn dns_lookup_fails_when_the_host_is_not_found() {
+    let mut driver = driver(&[D0_NOT_FOUND]);
+
+    let result = block_on(driver.dns_lookup("nonexistent.invalid"));
+
+    assert!(matches!(result, Err(SocketError::DnsError)));
+}
+
+#[test]
+fn get_host_by_name_fails_on_a_bus_error() {
+    let wifi = joined_wifi(&[]);
+
+    let result = block_on(wifi.get_host_by_name("example.com", AddrType::IPv4));
+
+    assert!(matches!(result, Err(SocketError::ReadError)));
+}
+
+#[test]
+fn get_host_by_name_waits_for_the_join_and_sends_nothing_before() {
+    let wifi = EsWifi::new(Mock::default());
+
+    let result = block_on(select(
+        wifi.get_host_by_name("example.com", AddrType::IPv4),
+        Timer::after(Duration::from_millis(300)),
+    ));
+
+    assert!(matches!(result, Either::Second(())));
+    assert!(block_on(wifi.adapter.lock()).bus.writes.is_empty());
+}
+
+#[test]
+fn get_host_by_name_rejects_a_bad_host_without_sending() {
+    // Not joined: when the check is missing, the call waits and the timer wins.
+    let wifi = EsWifi::new(Mock::default());
+    let too_long = "a".repeat(65);
+
+    for host in [
+        "",
+        too_long.as_str(),
+        "a\x0Db",
+        "a\x0Ab",
+        "a b",
+        "\u{e9}.com",
+    ] {
+        let result = block_on(select(
+            wifi.get_host_by_name(host, AddrType::IPv4),
+            Timer::after(Duration::from_millis(300)),
+        ));
+        assert!(
+            matches!(result, Either::First(Err(SocketError::DnsError))),
+            "{host:?}"
+        );
+    }
+    assert!(block_on(wifi.adapter.lock()).bus.writes.is_empty());
+}
+
+#[test]
+fn dns_lookup_fits_the_longest_host() {
+    let wifi = joined_wifi(&[ERROR, ERROR]);
+
+    for len in [64, 63] {
+        let host = "a".repeat(len);
+        let result = block_on(wifi.get_host_by_name(&host, AddrType::IPv4));
+        assert!(matches!(result, Err(SocketError::DnsError)));
+    }
+
+    // 64 characters: "D0=" + host + CR = 68. 63 characters: 67, and the driver adds an LF.
+    let writes = block_on(wifi.adapter.lock()).bus.writes.clone();
+    assert_eq!(writes.len(), 2);
+    assert_eq!(writes[0].concat().len(), 68);
+    assert!(writes[0].concat().ends_with(b"\x0D"));
+    assert_eq!(writes[1].concat().len(), 68);
+    assert!(writes[1].concat().ends_with(b"\x0D\x0A"));
+}
+
+#[test]
+fn get_host_by_name_rejects_ipv6_and_reverse_lookup() {
+    // Not joined: when the check is missing, the call waits and the timer wins.
+    let wifi = EsWifi::new(Mock::default());
+    let timer = || Timer::after(Duration::from_millis(300));
+
+    let result = block_on(select(
+        wifi.get_host_by_name("example.com", AddrType::IPv6),
+        timer(),
+    ));
+    assert!(matches!(result, Either::First(Err(SocketError::DnsError))));
+
+    let ip = core::net::IpAddr::from([1, 2, 3, 4]);
+    let result = block_on(select(wifi.get_host_by_address(ip, &mut [0; 64]), timer()));
+    assert!(matches!(result, Either::First(Err(SocketError::DnsError))));
+    assert!(block_on(wifi.adapter.lock()).bus.writes.is_empty());
+}
+
+#[test]
+fn get_host_by_name_accepts_either() {
+    let wifi = joined_wifi(&[D0_NAME]);
+
+    let ip = block_on(wifi.get_host_by_name("example.com", AddrType::Either)).unwrap();
+
+    assert_eq!(ip, core::net::IpAddr::from([8, 6, 112, 0]));
+    let writes = block_on(wifi.adapter.lock()).bus.writes.clone();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].concat(), b"D0=example.com\x0D\x0A");
 }
