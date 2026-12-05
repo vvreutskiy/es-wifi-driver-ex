@@ -1,4 +1,4 @@
-use embassy_time::{Duration, Timer, block_for};
+use embassy_time::{Duration, Timer, block_for, with_timeout};
 use embedded_hal::digital::{InputPin, OutputPin};
 use embedded_hal_async::{digital::Wait, spi::*};
 
@@ -36,6 +36,8 @@ pub enum PinError<SPI, CS, READY> {
     Spi(SPI),
     /// Ready pin error
     Ready(READY),
+    /// The ready pin did not go high in time. The module may be dead: reset it.
+    Timeout,
 }
 
 /// The SPI bus and the pins of the module. It implements [`Bus`].
@@ -52,7 +54,11 @@ where
     reset: RESET,
     wakeup: WAKEUP,
     ready: READY,
+    ready_timeout: Duration,
 }
+
+/// How long to wait for the ready pin. The slowest command is the join, with its retries.
+const READY_TIMEOUT: Duration = Duration::from_secs(60);
 
 type BusErr<SPI, CS, READY> = PinError<
     <SPI as embedded_hal_async::spi::ErrorType>::Error,
@@ -68,7 +74,8 @@ where
     WAKEUP: OutputPin,
     READY: InputPin + Wait,
 {
-    /// Create the bus from the SPI peripheral and the pins.
+    /// Create the bus from the SPI peripheral and the pins. Waiting for the ready pin ends with
+    /// [`PinError::Timeout`] after 60 s. Change it with [`Pins::with_ready_timeout`].
     pub fn new(spi: SPI, cs: CS, reset: RESET, wakeup: WAKEUP, ready: READY) -> Self {
         Self {
             spi,
@@ -76,12 +83,22 @@ where
             reset,
             wakeup,
             ready,
+            ready_timeout: READY_TIMEOUT,
         }
+    }
+
+    /// Change how long to wait for the ready pin. Keep it above the join time.
+    pub fn with_ready_timeout(mut self, timeout: Duration) -> Self {
+        self.ready_timeout = timeout;
+        self
     }
 
     async fn wait_ready(&mut self) -> Result<(), BusErr<SPI, CS, READY>> {
         // Level-sensitive wait: an edge can be missed between the level check and the wait.
-        self.ready.wait_for_high().await.map_err(PinError::Ready)
+        match with_timeout(self.ready_timeout, self.ready.wait_for_high()).await {
+            Ok(level) => level.map_err(PinError::Ready),
+            Err(_) => Err(PinError::Timeout),
+        }
     }
 
     async fn transfer(spi: &mut SPI, xfer: &mut [u8; 2]) -> Result<(), BusErr<SPI, CS, READY>> {
@@ -197,5 +214,133 @@ impl<'a, CS: OutputPin + 'a> Drop for CsGuard<'a, CS> {
     fn drop(&mut self) {
         let _ = self.cs.set_high();
         block_for(Duration::from_micros(15));
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+    use core::convert::Infallible;
+    use embassy_futures::block_on;
+    use embedded_hal::digital::ErrorType as PinErrorType;
+
+    #[derive(Default)]
+    struct Spi {
+        sent: Vec<[u8; 2]>,
+    }
+
+    impl embedded_hal_async::spi::ErrorType for Spi {
+        type Error = Infallible;
+    }
+
+    impl SpiBus<u8> for Spi {
+        async fn read(&mut self, _words: &mut [u8]) -> Result<(), Infallible> {
+            Ok(())
+        }
+        async fn write(&mut self, _words: &[u8]) -> Result<(), Infallible> {
+            Ok(())
+        }
+        async fn transfer(&mut self, _read: &mut [u8], _write: &[u8]) -> Result<(), Infallible> {
+            Ok(())
+        }
+        async fn transfer_in_place(&mut self, words: &mut [u8]) -> Result<(), Infallible> {
+            self.sent.push([words[0], words[1]]);
+            Ok(())
+        }
+        async fn flush(&mut self) -> Result<(), Infallible> {
+            Ok(())
+        }
+    }
+
+    struct Out;
+
+    impl PinErrorType for Out {
+        type Error = Infallible;
+    }
+
+    impl OutputPin for Out {
+        fn set_low(&mut self) -> Result<(), Infallible> {
+            Ok(())
+        }
+        fn set_high(&mut self) -> Result<(), Infallible> {
+            Ok(())
+        }
+    }
+
+    /// A ready pin that is always high, or never high.
+    struct Ready(bool);
+
+    impl PinErrorType for Ready {
+        type Error = Infallible;
+    }
+
+    impl InputPin for Ready {
+        fn is_high(&mut self) -> Result<bool, Infallible> {
+            Ok(self.0)
+        }
+        fn is_low(&mut self) -> Result<bool, Infallible> {
+            Ok(!self.0)
+        }
+    }
+
+    impl Wait for Ready {
+        async fn wait_for_high(&mut self) -> Result<(), Infallible> {
+            if self.0 {
+                Ok(())
+            } else {
+                core::future::pending().await
+            }
+        }
+        async fn wait_for_low(&mut self) -> Result<(), Infallible> {
+            Ok(())
+        }
+        async fn wait_for_rising_edge(&mut self) -> Result<(), Infallible> {
+            Ok(())
+        }
+        async fn wait_for_falling_edge(&mut self) -> Result<(), Infallible> {
+            Ok(())
+        }
+        async fn wait_for_any_edge(&mut self) -> Result<(), Infallible> {
+            Ok(())
+        }
+    }
+
+    /// The command `CS` and a carriage return.
+    const CS_CMD: [u8; 3] = [b'C', b'S', 13];
+
+    fn pins(ready: bool) -> Pins<Spi, Out, Out, Out, Ready> {
+        Pins::new(Spi::default(), Out, Out, Out, Ready(ready))
+            .with_ready_timeout(Duration::from_millis(50))
+    }
+
+    #[test]
+    fn write_times_out_when_the_module_is_never_ready() {
+        let mut bus = pins(false);
+
+        let result = block_on(bus.write(&[&CS_CMD[..]]));
+
+        assert!(matches!(result, Err(PinError::Timeout)));
+        assert!(bus.spi.sent.is_empty());
+    }
+
+    #[test]
+    fn read_times_out_when_the_module_is_never_ready() {
+        let mut bus = pins(false);
+        let mut response = [0u8; 8];
+
+        let result = block_on(bus.read(&mut response));
+
+        assert!(matches!(result, Err(PinError::Timeout)));
+    }
+
+    #[test]
+    fn write_swaps_the_bytes_of_each_word_and_pads_an_odd_part() {
+        let mut bus = pins(true);
+
+        block_on(bus.write(&[&CS_CMD[..], b"ab"])).unwrap();
+
+        // Each 16-bit word goes out with the second byte first. The odd last byte of
+        // the first part gets a newline as the second byte of its word.
+        assert_eq!(bus.spi.sent, [*b"SC", [10, 13], *b"ba"]);
     }
 }

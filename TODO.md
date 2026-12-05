@@ -67,6 +67,15 @@ The fault is in the repeated connect and close sequence.
 
 ## Improvements
 
+From the review of the Zephyr `eswifi` driver and ST `es_wifi.c` (2026-12-05), ranked:
+
+- Flush on overflow. When the read buffer is full, `Pins::read` stops and leaves bytes in the module. They corrupt the next reply. Zephyr reads and discards them while READY is high. Also reset the module when it sends data without end (ST `es_wifi_io.c`).
+- Check the link on a timer in `run`: call `link_up` every 30 s and `rejoin` when it returns false. Zephyr does this, but it stops polling after the first disconnect: do not copy that.
+- Check the reply structure for read data. `command_ok` fails when the word `ERROR` is anywhere in the reply, so a data reply that contains it can fail by mistake.
+- End of stream on read. After a module error on `R0` (reply `-1`), close the socket and return `Ok(0)`. This also fixes the "read on a closed client" issue.
+- Edge before write (ST `SPI_WIFI_SendData`): check that READY went low after the command, then wait for high. Speculative: reads work on the board today.
+- Reject a carriage return character in the SSID and the password in `join_wep`. It would inject a command. Zephyr has the same gap.
+
 - Put TLS, UDP, scan, and ping behind Cargo features to save flash.
 - Implement `embedded_nal_async::Dns` (`D0`; reverse lookup returns an error) and `UdpStack` (`ConnectedUdp`, `UnconnectedUdp`). Both traits exist in `embedded-nal-async` 0.9.
 - Make `Bus::reset` return an error instead of a panic when a reset or wakeup pin fails.
