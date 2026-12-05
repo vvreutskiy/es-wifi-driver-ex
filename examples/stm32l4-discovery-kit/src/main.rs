@@ -65,9 +65,6 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     spawner.spawn(network_task(network).unwrap());
 
-    // The adapter must join the network before the first connect.
-    Timer::after(Duration::from_secs(40)).await;
-
     let target = SocketAddr::new(
         env!("TARGET_HOST").parse().unwrap(),
         env!("TARGET_PORT").parse().unwrap(),
