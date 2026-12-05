@@ -6,7 +6,7 @@ use embassy_stm32::{
     exti::{self, ExtiInput},
     gpio::{Level, Output, Pull, Speed},
     mode::Async,
-    peripherals::{DMA2_CH1, DMA2_CH2, EXTI1},
+    peripherals::{DMA2_CH1, DMA2_CH2},
     spi,
     time::Hertz,
 };
@@ -61,6 +61,9 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     spawner.spawn(network_task(network).unwrap());
 
+    // The adapter must join the network before the first connect.
+    Timer::after(Duration::from_secs(40)).await;
+
     loop {
         let mut connection = network
             .connect("192.168.1.2:8088".parse().unwrap())
@@ -77,7 +80,7 @@ async fn main(spawner: embassy_executor::Spawner) {
 #[embassy_executor::task]
 async fn network_task(adapter: &'static WifiAdapter) {
     loop {
-        // TODO: Edit these to match your home network
-        let _ = adapter.run("foo", "1234").await;
+        // Set WIFI_SSID and WIFI_PSK in the environment when you build.
+        let _ = adapter.run(env!("WIFI_SSID"), env!("WIFI_PSK")).await;
     }
 }

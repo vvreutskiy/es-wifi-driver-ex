@@ -21,7 +21,7 @@ embedded-nal-async = "0.9"
 embedded-io-async = "0.7"
 
 embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread", "defmt"] }
-embassy-time = { version = "0.5", features = ["defmt"] }
+embassy-time = { version = "0.5", features = ["defmt", "defmt-timestamp-uptime-ms"] }
 embassy-stm32 = { version = "0.6", features = ["defmt", "time-driver-any", "stm32l475vg", "exti", "memory-x"] }
 
 es-wifi-driver = { path = "../../", default-features = false, features = ["defmt"] }
