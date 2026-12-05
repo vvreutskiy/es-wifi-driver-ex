@@ -411,6 +411,7 @@ dependencies = [
  "defmt 1.2.0",
  "document-features",
  "embassy-time-driver",
+ "embassy-time-queue-utils",
  "embedded-hal 0.2.7",
  "embedded-hal 1.0.0",
  "embedded-hal-async",
@@ -577,6 +578,7 @@ dependencies = [
 name = "es-wifi-driver"
 version = "0.5.0"
 dependencies = [
+ "critical-section",
  "defmt 1.2.0",
  "embassy-sync",
  "embassy-time",
@@ -587,6 +589,7 @@ dependencies = [
  "embedded-nal-async",
  "futures-intrusive",
  "heapless",
+ "log",
  "nom",
 ]
 
@@ -962,6 +965,24 @@ dependencies = [
 
 [[package]]
 name = "stm32l4-discovery-kit"
+version = "0.1.0"
+dependencies = [
+ "cortex-m",
+ "cortex-m-rt",
+ "defmt 1.2.0",
+ "defmt-rtt",
+ "embassy-executor",
+ "embassy-stm32",
+ "embassy-time",
+ "embedded-io-async 0.7.0",
+ "embedded-nal-async",
+ "es-wifi-driver",
+ "panic-probe",
+ "static_cell",
+]
+
+[[package]]
+name = "stm32l4-discovery-kit-server"
 version = "0.1.0"
 dependencies = [
  "cortex-m",

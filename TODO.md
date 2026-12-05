@@ -64,7 +64,6 @@ The fault is in the repeated connect and close sequence.
 
 ## Improvements
 
-- Convert the crate to a Cargo workspace. The driver and both examples become members.
 - Split `src/lib.rs` (1159 lines) into modules: `error`, `transport`, `wifi`, `tcp`, `server`, `socket`.
 - Add one helper for simple AT commands (build, send, receive, return the reply body).
 - Reduce the 5 generic parameters (`SPI`, `CS`, `RESET`, `WAKEUP`, `READY`) with one `Bus` type.

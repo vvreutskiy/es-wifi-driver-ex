@@ -2,11 +2,8 @@
 edition = "2024"
 name = "stm32l4-discovery-kit"
 version = "0.1.0"
-resolver = "2"
 description = "STM32 IoT Discovery board WiFi example"
 keywords = ["wifi", "stm32l4", "networking", "iot", "stm32"]
-
-[workspace]
 
 [dependencies]
 defmt = "1"

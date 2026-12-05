@@ -33,3 +33,9 @@ critical-section = { version = "1", features = ["std"] }
 std = ["embassy-time/std", "embassy-time/generic-queue-8"]
 log = ["dep:log"]
 default = [ "std" ]
+
+[workspace]
+members = ["examples/*"]
+# Build only the driver by default. The examples need the thumb target.
+default-members = ["."]
+resolver = "3"
