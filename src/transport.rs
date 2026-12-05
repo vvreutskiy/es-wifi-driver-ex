@@ -10,6 +10,9 @@ pub(crate) struct DriverState<B: Bus> {
     pub(crate) socket_pool: SocketPool,
     pub(crate) joined: bool,
     pub(crate) generation: u32,
+    /// The remote port of the UDP client in each slot, or 0. The module takes the local port of a
+    /// client from the remote port, and a second client with the same port fails.
+    pub(crate) udp_ports: [u16; 4],
 }
 
 impl<B: Bus> DriverState<B> {
@@ -19,6 +22,7 @@ impl<B: Bus> DriverState<B> {
             socket_pool: SocketPool::new(),
             joined: false,
             generation: 0,
+            udp_ports: [0; 4],
         }
     }
 
@@ -27,6 +31,7 @@ impl<B: Bus> DriverState<B> {
         // A reset drops the Wi-Fi connection and every listening socket.
         self.joined = false;
         self.generation = self.generation.wrapping_add(1);
+        self.udp_ports = [0; 4];
 
         self.bus.reset().await;
 

@@ -256,6 +256,39 @@ pub(crate) fn p_status(reply: &[u8]) -> Option<SocketAddr> {
     }
 }
 
+/// Parse the reply of `P6=1` on a UDP client: the local port, such as in
+/// `\x0D\x0A[UDP  RC] Socket opened on port 8089\x0D\x0AOK\x0D\x0A> `. Any other reply gives `None`.
+pub(crate) fn udp_opened(reply: &[u8]) -> Option<u16> {
+    let port = reply
+        .strip_prefix(b"\x0D\x0A[UDP  RC] Socket opened on port ")?
+        .strip_suffix(b"\x0D\x0AOK\x0D\x0A> ")?;
+    // `parse` alone would accept a sign.
+    if port.is_empty() || !port.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    core::str::from_utf8(port).ok()?.parse().ok()
+}
+
+/// The reply of `P5=1` on a UDP server. Other text, such as the TCP server text, is not good.
+pub(crate) fn udp_server_started(reply: &[u8]) -> bool {
+    reply
+        == b"\x0D\x0A[UDP TSK] Setup\x0D\x0A[UDP SVR] Waiting on connection ...\x0D\x0AOK\x0D\x0A> "
+}
+
+/// Parse the reply of `R0` on a UDP socket. `Ok(Some(data))` is a datagram. `Ok(None)` is
+/// "no datagram": the module sends `OK\x0D\x0A> ` when its read timeout ends, or the empty data
+/// reply `\x0D\x0A\x0D\x0AOK\x0D\x0A> `. Any other reply is an error.
+pub(crate) fn udp_read(reply: &[u8]) -> Result<Option<&[u8]>, ()> {
+    if reply == b"OK\x0D\x0A> " {
+        return Ok(None);
+    }
+    let data = reply
+        .strip_prefix(b"\x0D\x0A")
+        .and_then(|r| r.strip_suffix(b"\x0D\x0AOK\x0D\x0A> "))
+        .ok_or(())?;
+    Ok(if data.is_empty() { None } else { Some(data) })
+}
+
 /// The first line of a good reply, such as `1` in `\r\n1\r\nOK\r\n> `.
 fn value_line(reply: &[u8]) -> Option<&[u8]> {
     if !command_ok(reply) {
@@ -495,6 +528,98 @@ mod tests {
     fn test_p_status_malformed() {
         assert_eq!(super::p_status(b"\r\nERROR\r\n> "), None);
         assert_eq!(super::p_status(b""), None);
+    }
+
+    // The UDP replies were captured from a B-L475E-IOT01A board (firmware C3.5.2.7), joined.
+    const UDP_OPENED: &[u8] = b"\x0D\x0A[UDP  RC] Socket opened on port 8089\x0D\x0AOK\x0D\x0A> ";
+    const UDP_SERVER: &[u8] =
+        b"\x0D\x0A[UDP TSK] Setup\x0D\x0A[UDP SVR] Waiting on connection ...\x0D\x0AOK\x0D\x0A> ";
+    const UDP_NO_DATA: &[u8] = b"OK\x0D\x0A> ";
+    // P? of a UDP client, of an idle UDP server, and of a UDP server after a read.
+    const P_UDP_CLIENT: &[u8] =
+        b"\x0D\x0A1,0.0.0.0,0,192.168.100.102,8089,0,0,1,0,0,0,7200000\x0D\x0AOK\x0D\x0A> ";
+    const P_UDP_IDLE: &[u8] =
+        b"\x0D\x0A1,0.0.0.0,8091,0.0.0.0,0,0,1,1,0,0,0,7200000\x0D\x0AOK\x0D\x0A> ";
+    const P_UDP_READ: &[u8] =
+        b"\x0D\x0A1,192.168.100.102,8091,192.168.100.101,50001,0,1,1,0,0,0,7200000\x0D\x0AOK\x0D\x0A> ";
+
+    #[test]
+    fn test_udp_opened() {
+        assert_eq!(super::udp_opened(UDP_OPENED), Some(8089));
+    }
+
+    #[test]
+    fn test_udp_opened_rejects_bad_replies() {
+        let bad: [&[u8]; 9] = [
+            b"\x0D\x0A-1\x0D\x0AERROR\x0D\x0A> ",
+            b"\x0D\x0A[TCP  RC] Connecting to 1.2.3.4:80\x0D\x0AOK\x0D\x0A> ",
+            b"\x0D\x0A[UDP RC] Socket opened on port 8089\x0D\x0AOK\x0D\x0A> ",
+            b"\x0D\x0A[UDP  RC] Socket opened on port 8089\x0D\x0AOK\x0D\x0A>",
+            b"\x0D\x0A[UDP  RC] Socket opened on port 8089\x0D\x0AERROR\x0D\x0A> ",
+            b"\x0D\x0A[UDP  RC] Socket opened on port 70000\x0D\x0AOK\x0D\x0A> ",
+            b"\x0D\x0A[UDP  RC] Socket opened on port \x0D\x0AOK\x0D\x0A> ",
+            b"\x0D\x0A[UDP  RC] Socket opened on port 8089 x\x0D\x0AOK\x0D\x0A> ",
+            b"\x0D\x0A[UDP  RC] Socket opened on port +80\x0D\x0AOK\x0D\x0A> ",
+        ];
+        for reply in bad {
+            assert_eq!(super::udp_opened(reply), None, "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn test_udp_server_started() {
+        assert!(super::udp_server_started(UDP_SERVER));
+        assert!(!super::udp_server_started(b"\x0D\x0A-1\x0D\x0AERROR\x0D\x0A> "));
+        assert!(!super::udp_server_started(
+            b"\x0D\x0A[TCP TSK] Multi-Accept Setup\x0D\x0A[TCP SVR] Waiting on connection ...\x0D\x0AOK\x0D\x0A> "
+        ));
+        assert!(!super::udp_server_started(&UDP_SERVER[..UDP_SERVER.len() - 2]));
+    }
+
+    #[test]
+    fn test_udp_read() {
+        assert_eq!(
+            super::udp_read(b"\x0D\x0Ahello\x0D\x0AOK\x0D\x0A> "),
+            Ok(Some(&b"hello"[..]))
+        );
+        assert_eq!(super::udp_read(UDP_NO_DATA), Ok(None));
+        assert_eq!(super::udp_read(b"\x0D\x0A\x0D\x0AOK\x0D\x0A> "), Ok(None));
+        // The data can contain the end of a reply.
+        let input = b"\x0D\x0Ax01x02\x0D\x0AOK\x0D\x0A> x03x04\x0D\x0AOK\x0D\x0A> ";
+        assert_eq!(
+            super::udp_read(input),
+            Ok(Some(&b"x01x02\x0D\x0AOK\x0D\x0A> x03x04"[..]))
+        );
+    }
+
+    #[test]
+    fn test_udp_read_rejects_bad_replies() {
+        let bad: [&[u8]; 5] = [
+            b"\x0D\x0A-1\x0D\x0AERROR\x0D\x0A> ",
+            b"OK\x0D\x0A",
+            b"hello\x0D\x0AOK\x0D\x0A> ",
+            b"\x0D\x0Ahello\x0D\x0AOK\x0D\x0A>",
+            b"",
+        ];
+        for reply in bad {
+            assert_eq!(super::udp_read(reply), Err(()), "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn test_p_status_udp() {
+        assert_eq!(super::p_status(P_UDP_IDLE), None);
+        assert_eq!(super::p_status(P_UDP_CLIENT), None);
+        let sender = super::p_status(P_UDP_READ).unwrap();
+        assert_eq!(sender.to_string(), "192.168.100.102:50001");
+    }
+
+    #[test]
+    fn test_command_ok_accepts_the_udp_server_stop_reply() {
+        // The reply of P5=0 on a UDP server. `stop_server` checks it with `command_ok`.
+        assert!(super::command_ok(
+            b"\x0D\x0A[UDP TSK] Killed\x0D\x0AOK\x0D\x0A> "
+        ));
     }
 
     #[test]

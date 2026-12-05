@@ -23,6 +23,7 @@ mod socket;
 mod socket_pool;
 mod tcp;
 mod transport;
+mod udp;
 mod wifi;
 
 #[cfg(all(test, feature = "std"))]
@@ -32,6 +33,7 @@ pub use bus::{Bus, PinError, Pins};
 pub use error::{Error, JoinError, SocketError};
 pub use server::EsWifiListener;
 pub use socket::EsWifiSocket;
+pub use udp::{EsWifiUdpBound, EsWifiUdpSocket};
 
 use transport::DriverState;
 

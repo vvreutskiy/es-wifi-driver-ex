@@ -13,6 +13,7 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 * Implements `embedded-io-async` traits
 * TCP server: `EsWifi::listen` and `EsWifiListener::accept`, one client at a time
 * DNS lookup, IPv4 only: `embedded_nal_async::Dns` (command `D0`)
+* UDP, IPv4 only: `embedded_nal_async::UdpStack`, with connected and bound sockets and datagrams of 1 to 1460 bytes. Use `UdpStack::connect(&network, ..)`: `network.connect(..)` is TCP
 * Link status, signal strength and disconnect: `EsWifi::link_up`, `EsWifi::rssi`, `EsWifi::disconnect` and `EsWifi::rejoin`
 * Logging with `defmt` or `log` (feature `defmt` or `log`; use one of them)
 * Full async support, based on `embassy` libraries

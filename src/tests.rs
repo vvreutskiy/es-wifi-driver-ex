@@ -1,13 +1,15 @@
 //! Tests of the driver with a mock bus. The replies are the ones that the module sends.
 
-use crate::EsWifi;
+use crate::{Control, EsWifi, EsWifiUdpBound, EsWifiUdpSocket};
 use crate::bus::Bus;
 use crate::error::{JoinError, SocketError};
 use crate::transport::DriverState;
 use embassy_futures::block_on;
 use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, Timer};
-use embedded_nal_async::{AddrType, Dns, TcpConnect};
+use core::future::Future;
+use core::net::SocketAddr;
+use embedded_nal_async::{AddrType, ConnectedUdp, Dns, TcpConnect, UdpStack, UnconnectedUdp};
 use std::collections::VecDeque;
 
 const OK: &[u8] = b"\r\nOK\r\n> ";
@@ -614,4 +616,569 @@ fn try_open_takes_the_free_slots_then_returns_none() {
     pool.close(2);
     pool.close(2);
     assert_eq!(pool.try_open(), Some(2));
+}
+
+// The UDP replies were captured from a B-L475E-IOT01A board (firmware C3.5.2.7), joined.
+const UDP_OPENED: &[u8] = b"\x0D\x0A[UDP  RC] Socket opened on port 8089\x0D\x0AOK\x0D\x0A> ";
+const UDP_SERVER: &[u8] =
+    b"\x0D\x0A[UDP TSK] Setup\x0D\x0A[UDP SVR] Waiting on connection ...\x0D\x0AOK\x0D\x0A> ";
+const UDP_KILLED: &[u8] = b"\x0D\x0A[UDP TSK] Killed\x0D\x0AOK\x0D\x0A> ";
+const UDP_NO_DATA: &[u8] = b"OK\x0D\x0A> ";
+const CLOSED: &[u8] = b"\x0D\x0A\x0D\x0AOK\x0D\x0A> ";
+const HELLO: &[u8] = b"\x0D\x0Ahello\x0D\x0AOK\x0D\x0A> ";
+const SENT_5: &[u8] = b"\x0D\x0A5\x0D\x0AOK\x0D\x0A> ";
+const P_UDP_IDLE: &[u8] =
+    b"\x0D\x0A1,0.0.0.0,8091,0.0.0.0,0,0,1,1,0,0,0,7200000\x0D\x0AOK\x0D\x0A> ";
+const P_UDP_READ: &[u8] =
+    b"\x0D\x0A1,192.168.100.102,8091,192.168.100.101,50001,0,1,1,0,0,0,7200000\x0D\x0AOK\x0D\x0A> ";
+const ECHO: &str = "192.168.100.102:8089";
+
+/// The result of `f`, or `None` when it does not finish in `ms`.
+fn within<F: Future>(ms: u64, f: F) -> Option<F::Output> {
+    match block_on(select(f, Timer::after(Duration::from_millis(ms)))) {
+        Either::First(result) => Some(result),
+        Either::Second(()) => None,
+    }
+}
+
+fn wifi_sent(wifi: &EsWifi<Mock>) -> Vec<String> {
+    sent(&block_on(wifi.adapter.lock()))
+}
+
+fn feed(wifi: &EsWifi<Mock>, replies: &[&[u8]]) {
+    let mut adapter = block_on(wifi.adapter.lock());
+    adapter
+        .bus
+        .replies
+        .extend(replies.iter().map(|reply| reply.to_vec()));
+}
+
+/// A connected UDP socket to `ECHO`. It has sent 6 commands.
+fn udp_client(wifi: &EsWifi<Mock>) -> EsWifiUdpSocket<'_, Mock> {
+    feed(wifi, &[OK, OK, OK, OK, UDP_OPENED, OK]);
+    let stack = wifi;
+    block_on(UdpStack::connect(&stack, ECHO.parse().unwrap()))
+        .unwrap()
+        .1
+}
+
+/// A UDP server on port 8091. It has sent 5 commands.
+fn udp_server(wifi: &EsWifi<Mock>) -> EsWifiUdpBound<'_, Mock> {
+    feed(wifi, &[OK, OK, OK, UDP_SERVER, OK]);
+    let stack = wifi;
+    block_on(UdpStack::bind_single(&stack, "0.0.0.0:8091".parse().unwrap()))
+        .unwrap()
+        .1
+}
+
+fn datagram(data: &[u8]) -> Vec<u8> {
+    [b"\x0D\x0A".as_slice(), data, b"\x0D\x0AOK\x0D\x0A> "].concat()
+}
+
+#[test]
+fn udp_connect_sends_the_client_settings() {
+    let wifi = joined_wifi(&[OK, OK, OK, OK, UDP_OPENED, OK]);
+    let stack = &wifi;
+
+    let (local, _socket) = block_on(UdpStack::connect(&stack, ECHO.parse().unwrap())).unwrap();
+
+    // The local port is the remote port.
+    assert_eq!(local.to_string(), "0.0.0.0:8089");
+    assert_eq!(
+        wifi_sent(&wifi),
+        [
+            "P0=0\x0D\x0A",
+            "P1=1\x0D\x0A",
+            "P3=192.168.100.102\x0D\x0A",
+            "P4=8089\x0D",
+            "P6=1\x0D\x0A",
+            "R2=100\x0D\x0A"
+        ]
+    );
+}
+
+#[test]
+fn udp_connect_fails_on_an_error_and_frees_the_slot() {
+    let wifi = joined_wifi(&[OK, OK, OK, OK, ERROR, OK, CLOSED]);
+    let stack = &wifi;
+
+    let result = block_on(UdpStack::connect(&stack, ECHO.parse().unwrap()));
+
+    assert!(matches!(result, Err(SocketError::ConnectError)));
+    // The driver tries to close the socket in the module.
+    assert_eq!(wifi_sent(&wifi)[5..], ["P0=0\x0D\x0A", "P6=0\x0D\x0A"]);
+    let adapter = block_on(wifi.adapter.lock());
+    assert_eq!(adapter.udp_ports, [0; 4]);
+    assert_eq!(adapter.socket_pool.try_open(), Some(0));
+}
+
+#[test]
+fn udp_connect_rejects_a_wrong_open_port() {
+    let other = b"\x0D\x0A[UDP  RC] Socket opened on port 9999\x0D\x0AOK\x0D\x0A> ";
+    let wifi = joined_wifi(&[OK, OK, OK, OK, other, OK, CLOSED]);
+    let stack = &wifi;
+
+    let result = block_on(UdpStack::connect(&stack, ECHO.parse().unwrap()));
+
+    assert!(matches!(result, Err(SocketError::ConnectError)));
+    assert_eq!(wifi_sent(&wifi).last().unwrap(), "P6=0\x0D\x0A");
+    assert_eq!(block_on(wifi.adapter.lock()).socket_pool.try_open(), Some(0));
+}
+
+#[test]
+fn udp_connect_rejects_bad_addresses_without_sending() {
+    // Not joined: when the check is missing, the call waits and the timer wins.
+    let wifi = EsWifi::new(Mock::default());
+    let stack = &wifi;
+    let cases = [
+        ("0.0.0.0:0", "[::1]:8089"),
+        ("0.0.0.0:0", "0.0.0.0:8089"),
+        ("0.0.0.0:0", "1.2.3.4:0"),
+        ("0.0.0.0:1234", ECHO),
+        ("10.0.0.1:0", ECHO),
+        ("[::]:0", ECHO),
+    ];
+
+    for (local, remote) in cases {
+        let result = within(
+            300,
+            UdpStack::connect_from(&stack, local.parse().unwrap(), remote.parse().unwrap()),
+        );
+        assert!(
+            matches!(result, Some(Err(SocketError::ConnectError))),
+            "{local} {remote}"
+        );
+    }
+    assert!(wifi_sent(&wifi).is_empty());
+}
+
+#[test]
+fn udp_connect_waits_for_the_join_and_sends_nothing_before() {
+    let wifi = EsWifi::new(Mock::default());
+    let stack = &wifi;
+
+    let result = within(300, UdpStack::connect(&stack, ECHO.parse().unwrap()));
+
+    assert!(result.is_none());
+    assert!(wifi_sent(&wifi).is_empty());
+}
+
+#[test]
+fn udp_connect_returns_open_error_when_no_slot_is_free() {
+    let wifi = joined_wifi(&[]);
+    for _ in 0..4 {
+        block_on(wifi.adapter.lock()).socket_pool.try_open().unwrap();
+    }
+    let stack = &wifi;
+
+    let result = within(1000, UdpStack::connect(&stack, ECHO.parse().unwrap()));
+
+    assert!(matches!(result, Some(Err(SocketError::OpenError))));
+    assert!(wifi_sent(&wifi).is_empty());
+}
+
+#[test]
+fn udp_connect_refuses_a_second_socket_with_the_same_remote_port() {
+    let wifi = joined_wifi(&[]);
+    let first = udp_client(&wifi);
+    let stack = &wifi;
+
+    let result = block_on(UdpStack::connect(&stack, "192.168.100.103:8089".parse().unwrap()));
+
+    assert!(matches!(result, Err(SocketError::ConnectError)));
+    assert_eq!(wifi_sent(&wifi).len(), 6);
+
+    // When the close has run, the port is free again. A local port that is equal to the
+    // remote port is good.
+    drop(first);
+    assert!(matches!(wifi.control.try_receive(), Ok(Control::Close(0))));
+    feed(&wifi, &[OK, CLOSED]);
+    block_on(block_on(wifi.adapter.lock()).close(0)).unwrap();
+    feed(&wifi, &[OK, OK, OK, OK, UDP_OPENED, OK]);
+    let result = block_on(UdpStack::connect_from(
+        &stack,
+        "0.0.0.0:8089".parse().unwrap(),
+        ECHO.parse().unwrap(),
+    ));
+    assert!(result.is_ok());
+}
+
+#[test]
+fn udp_send_sets_the_peer_before_each_datagram() {
+    let wifi = joined_wifi(&[]);
+    let mut socket = udp_client(&wifi);
+    feed(&wifi, &[OK, OK, OK, SENT_5]);
+
+    block_on(socket.send(b"hello")).unwrap();
+
+    let writes = wifi_sent(&wifi);
+    assert_eq!(
+        writes[6..9],
+        [
+            "P0=0\x0D\x0A",
+            "P3=192.168.100.102\x0D\x0A",
+            "P4=8089\x0D"
+        ]
+    );
+    // "S3=5\r" has an odd length, so it takes the first data byte.
+    let parts = block_on(wifi.adapter.lock()).bus.writes[9].clone();
+    assert_eq!(parts, [b"S3=5\x0Dh".to_vec(), b"ello".to_vec()]);
+}
+
+#[test]
+fn udp_send_takes_the_largest_datagram_in_one_transfer() {
+    let wifi = joined_wifi(&[]);
+    let mut socket = udp_client(&wifi);
+    let data = vec![7u8; 1460];
+    feed(&wifi, &[OK, OK, OK, b"\x0D\x0A1460\x0D\x0AOK\x0D\x0A> "]);
+
+    block_on(socket.send(&data)).unwrap();
+
+    let writes = block_on(wifi.adapter.lock()).bus.writes.clone();
+    assert_eq!(writes.len(), 10);
+    assert_eq!(writes[9], [b"S3=1460\x0D".to_vec(), data]);
+}
+
+#[test]
+fn udp_send_rejects_empty_and_large_data_without_sending() {
+    let wifi = joined_wifi(&[]);
+    let mut socket = udp_client(&wifi);
+
+    for data in [vec![], vec![0u8; 1461]] {
+        let result = block_on(socket.send(&data));
+        assert!(matches!(result, Err(SocketError::WriteError)));
+    }
+    assert_eq!(wifi_sent(&wifi).len(), 6);
+}
+
+#[test]
+fn udp_send_fails_on_a_short_reply() {
+    let wifi = joined_wifi(&[]);
+    let mut socket = udp_client(&wifi);
+    feed(&wifi, &[OK, OK, OK, b"\x0D\x0A3\x0D\x0AOK\x0D\x0A> "]);
+
+    let result = block_on(socket.send(b"hello"));
+
+    assert!(matches!(result, Err(SocketError::WriteError)));
+}
+
+#[test]
+fn udp_receive_returns_one_datagram() {
+    let wifi = joined_wifi(&[]);
+    let mut socket = udp_client(&wifi);
+    feed(&wifi, &[OK, OK, HELLO]);
+    let mut buf = [0u8; 16];
+
+    let len = block_on(socket.receive_into(&mut buf)).unwrap();
+
+    assert_eq!(&buf[..len], b"hello");
+    assert_eq!(
+        wifi_sent(&wifi)[6..],
+        ["P0=0\x0D\x0A", "R1=1460\x0D", "R0\x0D\x0A"]
+    );
+}
+
+#[test]
+fn udp_receive_reports_the_full_size_when_the_buffer_is_small() {
+    let wifi = joined_wifi(&[]);
+    let mut socket = udp_client(&wifi);
+    feed(&wifi, &[OK, OK, HELLO]);
+    let mut buf = [0u8; 2];
+
+    let len = block_on(socket.receive_into(&mut buf)).unwrap();
+
+    assert_eq!(len, 5);
+    assert_eq!(&buf, b"he");
+}
+
+#[test]
+fn udp_receive_takes_the_largest_datagram() {
+    // The mock panics when the response buffer is smaller than the reply.
+    let data: Vec<u8> = (0..1460u32).map(|i| (i % 251) as u8).collect();
+    let reply = datagram(&data);
+    let wifi = joined_wifi(&[]);
+    let mut socket = udp_client(&wifi);
+    feed(&wifi, &[OK, OK, reply.as_slice()]);
+    let mut buf = [0u8; 1500];
+
+    let len = block_on(socket.receive_into(&mut buf)).unwrap();
+
+    assert_eq!(len, 1460);
+    assert_eq!(&buf[..len], &data[..]);
+}
+
+#[test]
+fn udp_receive_fails_when_the_module_sends_more_than_the_maximum() {
+    let reply = datagram(&[1u8; 1461]);
+    let wifi = joined_wifi(&[]);
+    let mut socket = udp_client(&wifi);
+    feed(&wifi, &[OK, OK, reply.as_slice()]);
+
+    let result = block_on(socket.receive_into(&mut [0u8; 16]));
+
+    assert!(matches!(result, Err(SocketError::ReadError)));
+}
+
+#[test]
+fn udp_receive_asks_again_after_an_empty_read() {
+    let wifi = joined_wifi(&[]);
+    let mut socket = udp_client(&wifi);
+    // Both shapes of "no datagram", then the datagram.
+    feed(&wifi, &[OK, OK, UDP_NO_DATA, OK, OK, CLOSED, OK, OK, HELLO]);
+    let mut buf = [0u8; 16];
+
+    let len = within(5000, socket.receive_into(&mut buf)).unwrap().unwrap();
+
+    assert_eq!(len, 5);
+    let reads = wifi_sent(&wifi)
+        .iter()
+        .filter(|c| c.as_str() == "R0\x0D\x0A")
+        .count();
+    assert_eq!(reads, 3);
+}
+
+#[test]
+fn udp_receive_fails_on_an_error_reply() {
+    let wifi = joined_wifi(&[]);
+    let mut socket = udp_client(&wifi);
+    feed(&wifi, &[OK, OK, ERROR]);
+
+    let result = within(1000, socket.receive_into(&mut [0u8; 16])).unwrap();
+
+    assert!(matches!(result, Err(SocketError::ReadError)));
+    // P0, R1 and R0: an error is not "no datagram", so the driver does not ask again.
+    assert_eq!(wifi_sent(&wifi).len(), 9);
+}
+
+#[test]
+fn udp_bind_sends_the_server_settings() {
+    let wifi = joined_wifi(&[OK, OK, OK, UDP_SERVER, OK]);
+    let stack = &wifi;
+
+    let (local, _socket) =
+        block_on(UdpStack::bind_single(&stack, "0.0.0.0:8091".parse().unwrap())).unwrap();
+
+    assert_eq!(local.to_string(), "0.0.0.0:8091");
+    assert_eq!(
+        wifi_sent(&wifi),
+        [
+            "P0=0\x0D\x0A",
+            "P1=1\x0D\x0A",
+            "P2=8091\x0D",
+            "P5=1\x0D\x0A",
+            "R2=100\x0D\x0A"
+        ]
+    );
+}
+
+#[test]
+fn udp_bind_multiple_returns_the_socket() {
+    let wifi = joined_wifi(&[OK, OK, OK, UDP_SERVER, OK]);
+    let stack = &wifi;
+
+    let socket: Result<EsWifiUdpBound<'_, Mock>, _> =
+        block_on(UdpStack::bind_multiple(&stack, "0.0.0.0:8091".parse().unwrap()));
+
+    assert!(socket.is_ok());
+    assert_eq!(wifi_sent(&wifi).len(), 5);
+}
+
+#[test]
+fn udp_bind_rejects_bad_addresses_without_sending() {
+    // Not joined: when the check is missing, the call waits and the timer wins.
+    let wifi = EsWifi::new(Mock::default());
+    let stack = &wifi;
+
+    for local in ["0.0.0.0:0", "10.0.0.1:8091", "[::]:8091"] {
+        let result = within(300, UdpStack::bind_single(&stack, local.parse().unwrap()));
+        assert!(
+            matches!(result, Some(Err(SocketError::ListenError))),
+            "{local}"
+        );
+    }
+    assert!(wifi_sent(&wifi).is_empty());
+}
+
+#[test]
+fn udp_bind_fails_on_an_error_and_stops_the_server() {
+    let wifi = joined_wifi(&[OK, OK, OK, ERROR, OK, UDP_KILLED]);
+    let stack = &wifi;
+
+    let result = block_on(UdpStack::bind_single(&stack, "0.0.0.0:8091".parse().unwrap()));
+
+    assert!(matches!(result, Err(SocketError::ListenError)));
+    assert_eq!(wifi_sent(&wifi)[4..], ["P0=0\x0D\x0A", "P5=0\x0D\x0A"]);
+    assert_eq!(block_on(wifi.adapter.lock()).socket_pool.try_open(), Some(0));
+}
+
+#[test]
+fn bound_receive_returns_the_sender() {
+    let wifi = joined_wifi(&[]);
+    let mut socket = udp_server(&wifi);
+    feed(&wifi, &[OK, OK, HELLO, P_UDP_READ]);
+    let mut buf = [0u8; 16];
+
+    let (len, local, sender) = block_on(socket.receive_into(&mut buf)).unwrap();
+
+    assert_eq!(&buf[..len], b"hello");
+    assert_eq!(local.to_string(), "0.0.0.0:8091");
+    assert_eq!(sender.to_string(), "192.168.100.102:50001");
+    assert_eq!(
+        wifi_sent(&wifi)[5..],
+        ["P0=0\x0D\x0A", "R1=1460\x0D", "R0\x0D\x0A", "P?\x0D\x0A"]
+    );
+}
+
+#[test]
+fn bound_receive_fails_when_the_sender_is_unknown() {
+    let wifi = joined_wifi(&[]);
+    let mut socket = udp_server(&wifi);
+    feed(&wifi, &[OK, OK, HELLO, P_UDP_IDLE]);
+
+    let result = block_on(socket.receive_into(&mut [0u8; 16]));
+
+    assert!(matches!(result, Err(SocketError::ReadError)));
+}
+
+#[test]
+fn bound_receive_sends_no_status_request_after_an_empty_read() {
+    let wifi = joined_wifi(&[]);
+    let mut socket = udp_server(&wifi);
+    feed(&wifi, &[OK, OK, UDP_NO_DATA, OK, OK, HELLO, P_UDP_READ]);
+
+    within(5000, socket.receive_into(&mut [0u8; 16]))
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        wifi_sent(&wifi)[5..],
+        [
+            "P0=0\x0D\x0A",
+            "R1=1460\x0D",
+            "R0\x0D\x0A",
+            "P0=0\x0D\x0A",
+            "R1=1460\x0D",
+            "R0\x0D\x0A",
+            "P?\x0D\x0A"
+        ]
+    );
+}
+
+#[test]
+fn bound_send_needs_a_datagram_first() {
+    let wifi = joined_wifi(&[]);
+    let mut socket = udp_server(&wifi);
+    let local: SocketAddr = "0.0.0.0:8091".parse().unwrap();
+    let remote: SocketAddr = "192.168.100.102:50001".parse().unwrap();
+
+    // The module accepts the commands and sends nothing.
+    let result = block_on(socket.send(local, remote, b"hello"));
+
+    assert!(matches!(result, Err(SocketError::WriteError)));
+    assert_eq!(wifi_sent(&wifi).len(), 5);
+}
+
+#[test]
+fn bound_send_sets_the_peer_and_checks_the_addresses() {
+    let wifi = joined_wifi(&[]);
+    let mut socket = udp_server(&wifi);
+    feed(&wifi, &[OK, OK, HELLO, P_UDP_READ]);
+    block_on(socket.receive_into(&mut [0u8; 16])).unwrap();
+    let before = wifi_sent(&wifi).len();
+    let local: SocketAddr = "0.0.0.0:8091".parse().unwrap();
+    let remote: SocketAddr = "192.168.100.102:50001".parse().unwrap();
+
+    let bad = [
+        ("0.0.0.0:9999", "192.168.100.102:50001"),
+        ("10.0.0.1:8091", "192.168.100.102:50001"),
+        ("0.0.0.0:8091", "0.0.0.0:1"),
+        ("0.0.0.0:8091", "192.168.100.102:0"),
+    ];
+    for (local, remote) in bad {
+        let result = block_on(socket.send(
+            local.parse().unwrap(),
+            remote.parse().unwrap(),
+            b"hello",
+        ));
+        assert!(
+            matches!(result, Err(SocketError::WriteError)),
+            "{local} {remote}"
+        );
+    }
+    assert_eq!(wifi_sent(&wifi).len(), before);
+
+    feed(&wifi, &[OK, OK, OK, SENT_5, OK, OK, OK, SENT_5]);
+    block_on(socket.send(local, remote, b"hello")).unwrap();
+    // Port 0 means the bound port.
+    block_on(socket.send("0.0.0.0:0".parse().unwrap(), remote, b"hello")).unwrap();
+    assert_eq!(
+        wifi_sent(&wifi)[before..before + 3],
+        [
+            "P0=0\x0D\x0A",
+            "P3=192.168.100.102\x0D\x0A",
+            "P4=50001\x0D\x0A"
+        ]
+    );
+    assert_eq!(wifi_sent(&wifi).len(), before + 8);
+}
+
+#[test]
+fn udp_drop_frees_the_slot_the_right_way() {
+    let wifi = joined_wifi(&[]);
+    let client = udp_client(&wifi);
+
+    drop(client);
+
+    assert!(matches!(wifi.control.try_receive(), Ok(Control::Close(0))));
+    let wifi = joined_wifi(&[]);
+    let server = udp_server(&wifi);
+
+    drop(server);
+
+    // The server stops with P5, not with P6.
+    assert_eq!(wifi.stop_pending.get(), 1);
+    assert!(matches!(wifi.control.try_receive(), Ok(Control::StopServer)));
+}
+
+#[test]
+fn udp_bind_after_a_dropped_server_stops_the_old_one_first() {
+    let wifi = joined_wifi(&[]);
+    drop(udp_server(&wifi));
+    // The reply of P5=0 on a UDP server is not "OK" alone.
+    feed(&wifi, &[OK, UDP_KILLED, OK, OK, OK, UDP_SERVER, OK]);
+    let stack = &wifi;
+
+    let result = block_on(UdpStack::bind_single(&stack, "0.0.0.0:8092".parse().unwrap()));
+
+    assert!(result.is_ok());
+    assert_eq!(wifi.stop_pending.get(), 0);
+    assert_eq!(
+        wifi_sent(&wifi)[5..],
+        [
+            "P0=0\x0D\x0A",
+            "P5=0\x0D\x0A",
+            "P0=0\x0D\x0A",
+            "P1=1\x0D\x0A",
+            "P2=8092\x0D",
+            "P5=1\x0D\x0A",
+            "R2=100\x0D\x0A"
+        ]
+    );
+}
+
+#[test]
+fn udp_sockets_fail_after_a_reset() {
+    let wifi = joined_wifi(&[]);
+    let mut client = udp_client(&wifi);
+    let mut server = udp_server(&wifi);
+    block_on(wifi.adapter.lock()).generation += 1;
+    let writes = wifi_sent(&wifi).len();
+
+    let result = block_on(client.send(b"hello"));
+    assert!(matches!(result, Err(SocketError::SocketClosed)));
+    let result = block_on(client.receive_into(&mut [0u8; 16]));
+    assert!(matches!(result, Err(SocketError::SocketClosed)));
+    let result = block_on(server.receive_into(&mut [0u8; 16]));
+    assert!(matches!(result, Err(SocketError::SocketClosed)));
+    assert_eq!(wifi_sent(&wifi).len(), writes);
 }

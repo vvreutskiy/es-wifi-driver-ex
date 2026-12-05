@@ -178,6 +178,7 @@ where
 
     pub(crate) async fn close(&mut self, handle: u8) -> Result<(), SocketError> {
         trace!("Closing connection for {}", handle);
+        self.udp_ports[handle as usize] = 0;
         self.socket_pool.close(handle);
         let mut response = [0u8; 32];
 
