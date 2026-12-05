@@ -156,14 +156,21 @@ where
 
     async fn write(&mut self, parts: &[&[u8]]) -> Result<(), Self::Error> {
         self.wait_ready().await?;
-        let _cs = CsGuard::new(&mut self.cs).map_err(PinError::Cs)?;
-        for bytes in parts {
-            // 16-bit words, swapped. An odd last byte is padded with `\n`.
-            for chunk in bytes.chunks(2) {
-                let mut xfer = [if chunk.len() == 2 { chunk[1] } else { 0x0A }, chunk[0]];
-                Self::transfer(&mut self.spi, &mut xfer).await?;
+        {
+            let _cs = CsGuard::new(&mut self.cs).map_err(PinError::Cs)?;
+            for bytes in parts {
+                // 16-bit words, swapped. An odd last byte is padded with `\n`.
+                for chunk in bytes.chunks(2) {
+                    let mut xfer = [if chunk.len() == 2 { chunk[1] } else { 0x0A }, chunk[0]];
+                    Self::transfer(&mut self.spi, &mut xfer).await?;
+                }
             }
         }
+        // The module needs some time to pull the ready pin low after a command. Wait for it, or
+        // the next wait for a high level returns at once and the read starts too early. The
+        // reply then comes in the reads of the next commands. When the pin was low already,
+        // this costs up to the wait time.
+        let _ = with_timeout(Duration::from_millis(5), self.ready.wait_for_low()).await;
         Ok(())
     }
 
@@ -244,7 +251,7 @@ mod tests {
         sent: Vec<[u8; 2]>,
         /// Words that the module sends. Without a queue, the words stay as they are.
         incoming: Option<Queue>,
-        /// The module sends stuffing words for ever.
+        /// The module sends stuffing words forever.
         stuff: bool,
     }
 
@@ -387,6 +394,56 @@ mod tests {
             ..Spi::default()
         };
         Pins::new(spi, Out, Out, Out, Scripted(queue)).with_ready_timeout(Duration::from_millis(50))
+    }
+
+    /// A ready pin that is always high. It records the waits.
+    struct Logged(Rc<RefCell<Vec<&'static str>>>);
+
+    impl PinErrorType for Logged {
+        type Error = Infallible;
+    }
+
+    impl InputPin for Logged {
+        fn is_high(&mut self) -> Result<bool, Infallible> {
+            Ok(true)
+        }
+        fn is_low(&mut self) -> Result<bool, Infallible> {
+            Ok(false)
+        }
+    }
+
+    impl Wait for Logged {
+        async fn wait_for_high(&mut self) -> Result<(), Infallible> {
+            self.0.borrow_mut().push("high");
+            Ok(())
+        }
+        async fn wait_for_low(&mut self) -> Result<(), Infallible> {
+            self.0.borrow_mut().push("low");
+            Ok(())
+        }
+        async fn wait_for_rising_edge(&mut self) -> Result<(), Infallible> {
+            Ok(())
+        }
+        async fn wait_for_falling_edge(&mut self) -> Result<(), Infallible> {
+            Ok(())
+        }
+        async fn wait_for_any_edge(&mut self) -> Result<(), Infallible> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_command_waits_for_the_ready_pin_to_fall_before_the_read_waits_for_it_to_rise() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut bus = Pins::new(Spi::default(), Out, Out, Out, Logged(log.clone()));
+        let mut response = [0u8; 4];
+
+        block_on(bus.write(&[&[b'C', b'S', 13]])).unwrap();
+        block_on(bus.read(&mut response)).unwrap();
+
+        // Without the wait for low, the read would start before the module has taken the
+        // command: the reply then comes in the reads of the next commands.
+        assert_eq!(*log.borrow(), ["high", "low", "high"]);
     }
 
     /// A good reply: CR LF, OK, CR LF, and the prompt.
