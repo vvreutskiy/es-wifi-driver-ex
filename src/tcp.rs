@@ -17,53 +17,23 @@ where
         Ok(self.socket_pool.is_connected(handle))
     }
 
-    pub(crate) async fn connect(&mut self, handle: u8, remote: SocketAddr) -> Result<(), SocketError> {
+    pub(crate) async fn connect(
+        &mut self,
+        handle: u8,
+        remote: SocketAddr,
+    ) -> Result<(), SocketError> {
+        let err = SocketError::ConnectError;
         let mut response = [0u8; 1024];
 
         async {
-            self.send_string(command!(8, "P0={}", handle), &mut response)
-                .await
-                .map_err(|_| {
-                    trace!("[{}] CONNECT 1", handle);
-                    SocketError::ConnectError
-                })?;
-
-            self.send_string(command!(8, "P1=0"), &mut response)
-                .await
-                .map_err(|_| {
-                    trace!("[{}] CONNECT 2", handle);
-
-                    SocketError::ConnectError
-                })?;
-            /*
-            IpProtocol::Udp => {
-                self.send_string(command!(8, "P1=1"), &mut response)
-                    .await
-                    .map_err(|_| SocketError::ConnectError)?;
-            }
-            */
-
-            self.send_string(command!(32, "P3={}", remote.ip()), &mut response)
-                .await
-                .map_err(|_| {
-                    trace!("[{}] CONNECT 3", handle);
-                    SocketError::ConnectError
-                })?;
-
-            self.send_string(command!(32, "P4={}", remote.port()), &mut response)
-                .await
-                .map_err(|_| {
-                    trace!("[{}] CONNECT 4", handle);
-                    SocketError::ConnectError
-                })?;
-
-            let response = self
-                .send_string(command!(8, "P6=1"), &mut response)
-                .await
-                .map_err(|_| {
-                    trace!("[{}] CONNECT 5", handle);
-                    SocketError::ConnectError
-                })?;
+            self.at(command!(8, "P0={}", handle), &mut response, err)
+                .await?;
+            self.at(command!(8, "P1=0"), &mut response, err).await?;
+            self.at(command!(32, "P3={}", remote.ip()), &mut response, err)
+                .await?;
+            self.at(command!(32, "P4={}", remote.port()), &mut response, err)
+                .await?;
+            let response = self.at(command!(8, "P6=1"), &mut response, err).await?;
 
             match parser::connect_response(response) {
                 Ok((_, ConnectResponse::Ok)) => {
@@ -87,9 +57,12 @@ where
         let mut response = [0u8; 32];
         let mut remaining = buf.len();
         trace!("Write request with {} bytes", remaining);
-        self.send_string(command!(8, "P0={}", handle), &mut response)
-            .await
-            .map_err(|_| SocketError::WriteError)?;
+        self.at(
+            command!(8, "P0={}", handle),
+            &mut response,
+            SocketError::WriteError,
+        )
+        .await?;
         while remaining > 0 {
             // info!("Writing buf with len {}", len);
 
@@ -150,35 +123,16 @@ where
         async {
             let mut response = [0u8; 1470];
 
-            self.send_string(command!(8, "P0={}", handle), &mut response)
-                .await
-                .map_err(|_| {
-                    debug!("[{}] READ 1", handle);
-                    SocketError::ReadError
-                })?;
+            let err = SocketError::ReadError;
+            self.at(command!(8, "P0={}", handle), &mut response, err)
+                .await?;
 
             let maxlen = buf.len() - pos;
             let len = core::cmp::min(response.len() - 10, maxlen);
 
-            self.send_string(command!(16, "R1={}", len), &mut response)
-                .await
-                .map_err(|_| {
-                    debug!("[{}] READ 2", handle);
-                    SocketError::ReadError
-                })?;
-
-            /*
-            self.send_string(&command!(8, "R2=10000"), &mut response)
-                .await
-                .map_err(|_| SocketError::ReadError)?;
-            */
-
-            self.send_string(command!(8, "R3=1"), &mut response)
-                .await
-                .map_err(|_| {
-                    debug!("[{}] READ 3", handle);
-                    SocketError::ReadError
-                })?;
+            self.at(command!(16, "R1={}", len), &mut response, err)
+                .await?;
+            self.at(command!(8, "R3=1"), &mut response, err).await?;
 
             self.wait_ready().await.map_err(|_| {
                 debug!("[{}] READ 4", handle);
@@ -268,20 +222,10 @@ where
         self.socket_pool.close(handle);
         let mut response = [0u8; 32];
 
-        self.send_string(command!(8, "P0={}", handle), &mut response)
-            .await
-            .map_err(|_| {
-                debug!("[{}] CLOSE 1", handle);
-                SocketError::CloseError
-            })?;
-
-        let response = self
-            .send_string(command!(8, "P6=0"), &mut response)
-            .await
-            .map_err(|_| {
-                debug!("[{}] CLOSE 2", handle);
-                SocketError::CloseError
-            })?;
+        let err = SocketError::CloseError;
+        self.at(command!(8, "P0={}", handle), &mut response, err)
+            .await?;
+        let response = self.at(command!(8, "P6=0"), &mut response, err).await?;
 
         match parser::close_response(response) {
             Ok((_, CloseResponse::Ok)) => {

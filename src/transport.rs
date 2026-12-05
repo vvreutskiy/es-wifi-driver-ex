@@ -260,12 +260,38 @@ where
         Ok(h)
     }
 
-    /// Send a command and check that the reply is OK.
-    pub(crate) async fn command_ok<const N: usize>(&mut self, command: String<N>) -> bool {
+    /// Send a command and return the reply. A bus error becomes `err`, and the log shows
+    /// the command that failed. The reply is not checked.
+    pub(crate) async fn at<'m, const N: usize, E>(
+        &'m mut self,
+        mut command: String<N>,
+        response: &'m mut [u8],
+        err: E,
+    ) -> Result<&'m [u8], E> {
+        if !command.len().is_multiple_of(2) {
+            command.push('\n').unwrap();
+        }
+        match self.send(command.as_bytes(), response).await {
+            Ok(reply) => Ok(reply),
+            Err(_) => {
+                debug!("AT command failed: {:?}", command.as_str());
+                Err(err)
+            }
+        }
+    }
+
+    /// Send a command and check that the reply is OK. Any failure becomes `err`.
+    pub(crate) async fn at_ok<const N: usize, E: Copy>(
+        &mut self,
+        command: String<N>,
+        err: E,
+    ) -> Result<(), E> {
         let mut response = [0u8; 128];
-        match self.send_string(command, &mut response).await {
-            Ok(r) => parser::command_ok(r),
-            Err(_) => false,
+        let reply = self.at(command, &mut response, err).await?;
+        if parser::command_ok(reply) {
+            Ok(())
+        } else {
+            Err(err)
         }
     }
 }

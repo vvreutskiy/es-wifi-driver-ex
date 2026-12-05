@@ -64,7 +64,6 @@ The fault is in the repeated connect and close sequence.
 
 ## Improvements
 
-- Add one helper for simple AT commands (build, send, receive, return the reply body).
 - Reduce the 5 generic parameters (`SPI`, `CS`, `RESET`, `WAKEUP`, `READY`) with one `Bus` type.
 - Put TLS, UDP, scan, and ping behind Cargo features to save flash.
 - Check if `embedded-nal-async` 0.9 has `Dns` and UDP traits to implement.

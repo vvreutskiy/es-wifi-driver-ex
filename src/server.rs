@@ -17,51 +17,45 @@ where
     READY: InputPin + Wait,
 {
     pub(crate) async fn listen(&mut self, handle: u8, port: u16) -> Result<(), SocketError> {
-        let ok = self.command_ok(command!(8, "P0={}", handle)).await
-            && self.command_ok(command!(16, "PK=1,3000")).await
-            && self.command_ok(command!(8, "P1=0")).await
-            && self.command_ok(command!(8, "P8=1")).await
-            && self.command_ok(command!(16, "P2={}", port)).await
-            && self.command_ok(command!(8, "P5=11")).await;
-        if ok {
-            Ok(())
-        } else {
-            Err(SocketError::ListenError)
-        }
+        let err = SocketError::ListenError;
+        self.at_ok(command!(8, "P0={}", handle), err).await?;
+        self.at_ok(command!(16, "PK=1,3000"), err).await?;
+        self.at_ok(command!(8, "P1=0"), err).await?;
+        self.at_ok(command!(8, "P8=1"), err).await?;
+        self.at_ok(command!(16, "P2={}", port), err).await?;
+        self.at_ok(command!(8, "P5=11"), err).await
     }
 
     /// Return the address of the client, when one is connected.
-    pub(crate) async fn poll_accept(&mut self, handle: u8) -> Result<Option<SocketAddr>, SocketError> {
+    pub(crate) async fn poll_accept(
+        &mut self,
+        handle: u8,
+    ) -> Result<Option<SocketAddr>, SocketError> {
+        let err = SocketError::AcceptError;
         let mut response = [0u8; 128];
         // Read and discard the async messages, such as "Accepted".
-        self.send_string(command!(4, "MR"), &mut response)
-            .await
-            .map_err(|_| SocketError::AcceptError)?;
-        self.send_string(command!(8, "P0={}", handle), &mut response)
-            .await
-            .map_err(|_| SocketError::AcceptError)?;
-        let response = self
-            .send_string(command!(4, "P?"), &mut response)
-            .await
-            .map_err(|_| SocketError::AcceptError)?;
+        self.at(command!(4, "MR"), &mut response, err).await?;
+        self.at(command!(8, "P0={}", handle), &mut response, err)
+            .await?;
+        let response = self.at(command!(4, "P?"), &mut response, err).await?;
         Ok(parser::p_status(response))
     }
 
     /// Close the client and wait for the next one. The module does not do it by itself.
     pub(crate) async fn rearm(&mut self, handle: u8) -> Result<(), SocketError> {
-        if self.command_ok(command!(8, "P0={}", handle)).await
-            && self.command_ok(command!(8, "P5=10")).await
-        {
-            Ok(())
-        } else {
-            Err(SocketError::AcceptError)
-        }
+        let err = SocketError::AcceptError;
+        self.at_ok(command!(8, "P0={}", handle), err).await?;
+        self.at_ok(command!(8, "P5=10"), err).await
     }
 
     pub(crate) async fn stop_server(&mut self, handle: u8) {
-        if !(self.command_ok(command!(8, "P0={}", handle)).await
-            && self.command_ok(command!(8, "P5=0")).await)
-        {
+        let err = SocketError::CloseError;
+        let stopped = async {
+            self.at_ok(command!(8, "P0={}", handle), err).await?;
+            self.at_ok(command!(8, "P5=0"), err).await
+        }
+        .await;
+        if stopped.is_err() {
             debug!("[{}] Error stopping the server", handle);
         }
         // Open -> HalfClosed -> Closed
@@ -80,7 +74,10 @@ where
 {
     /// Stop the servers whose listener was dropped. A new `listen` must run it first,
     /// because the module has one server task and the old one would block the new one.
-    pub(crate) async fn stop_servers(&self, adapter: &mut DriverState<SPI, CS, RESET, WAKEUP, READY>) {
+    pub(crate) async fn stop_servers(
+        &self,
+        adapter: &mut DriverState<SPI, CS, RESET, WAKEUP, READY>,
+    ) {
         for handle in 0..4u8 {
             if self.stop_pending.get() & (1 << handle) != 0 {
                 self.stop_pending

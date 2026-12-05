@@ -13,31 +13,32 @@ where
     WAKEUP: OutputPin,
     READY: InputPin + Wait,
 {
-    pub(crate) async fn join_wep(&mut self, ssid: &str, password: &str) -> Result<IpAddr, JoinError> {
+    pub(crate) async fn join_wep(
+        &mut self,
+        ssid: &str,
+        password: &str,
+    ) -> Result<IpAddr, JoinError> {
         let mut response = [0; 1024];
 
-        self.send_string(command!(36, "CB=2"), &mut response)
-            .await
-            .map_err(|_| JoinError::InvalidSsid)?;
-
-        self.send_string(command!(36, "C1={}", ssid), &mut response)
-            .await
-            .map_err(|_| JoinError::InvalidSsid)?;
-
-        self.send_string(command!(72, "C2={}", password), &mut response)
-            .await
-            .map_err(|_| JoinError::InvalidPassword)?;
-
-        self.send_string(command!(8, "C3=4"), &mut response)
-            .await
-            .map_err(|_| JoinError::Unknown)?;
-
+        self.at(command!(36, "CB=2"), &mut response, JoinError::InvalidSsid)
+            .await?;
+        self.at(
+            command!(36, "C1={}", ssid),
+            &mut response,
+            JoinError::InvalidSsid,
+        )
+        .await?;
+        self.at(
+            command!(72, "C2={}", password),
+            &mut response,
+            JoinError::InvalidPassword,
+        )
+        .await?;
+        self.at(command!(8, "C3=4"), &mut response, JoinError::Unknown)
+            .await?;
         let response = self
-            .send_string(command!(4, "C0"), &mut response)
-            .await
-            .map_err(|_| JoinError::Unknown)?;
-
-        //info!("[[{}]]", response);
+            .at(command!(4, "C0"), &mut response, JoinError::Unknown)
+            .await?;
 
         let parse_result = parser::join_response(response);
 
