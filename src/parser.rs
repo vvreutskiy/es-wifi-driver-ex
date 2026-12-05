@@ -159,18 +159,18 @@ pub enum ReadResponse<'a> {
     Err,
 }
 
-pub fn parse_response<'m>(input: &'m [u8]) -> IResult<&'m [u8], ReadResponse<'m>> {
+pub fn parse_response(input: &[u8]) -> IResult<&[u8], ReadResponse<'_>> {
     let (input, _) = crlf(input)?;
 
     const OK: &[u8] = b"\r\nOK\r\n> ";
     const ERROR: &[u8] = b"-1\r\nERROR\r\n> ";
 
     if input.len() >= OK.len() && &input[input.len() - OK.len()..] == OK {
-        IResult::Ok((&[], ReadResponse::Ok(&input[..input.len() - OK.len()])))
+        Ok((&[], ReadResponse::Ok(&input[..input.len() - OK.len()])))
     } else if input.len() >= ERROR.len() && &input[input.len() - ERROR.len()..] == ERROR {
-        IResult::Ok((&[], ReadResponse::Err))
+        Ok((&[], ReadResponse::Err))
     } else {
-        IResult::Err(nom::Err::Failure(nom::error::Error::new(
+        Err(nom::Err::Failure(nom::error::Error::new(
             input,
             ErrorKind::IsNot,
         )))
@@ -179,13 +179,13 @@ pub fn parse_response<'m>(input: &'m [u8]) -> IResult<&'m [u8], ReadResponse<'m>
 
 pub fn parse_u8(input: &[u8]) -> IResult<&[u8], u8> {
     let (input, digits) = digit1(input)?;
-    IResult::Ok((input, atoi_u8(digits).unwrap()))
+    Ok((input, atoi_u8(digits).unwrap()))
 }
 
 pub fn parse_usize(input: &[u8]) -> IResult<&[u8], usize> {
     let (input, digits) = digit1(input)?;
     let num = atoi_usize(digits).unwrap();
-    IResult::Ok((input, num))
+    Ok((input, num))
 }
 
 pub(crate) fn ascii_to_digit(character: u8) -> Option<u8> {

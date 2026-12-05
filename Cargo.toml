@@ -6,13 +6,8 @@ license = "Apache-2.0"
 readme = "README.md"
 description = "Driver for the es-wifi adapter from Inventek."
 repository = "https://github.com/drogue-iot/es-wifi-driver"
-categories = [
-    "embedded",
-    "no-std",
-    "wifi",
-    "es-wifi",
-    "iot",
-]
+categories = ["embedded", "no-std", "network-programming"]
+keywords = ["wifi", "es-wifi", "iot"]
 
 
 [dependencies]
@@ -31,7 +26,7 @@ embedded-nal-async = "0.9"
 embedded-io-async = "0.7"
 
 [dev-dependencies]
-embassy-executor = { default-features = false, version = "0.10" }
+# Needed to link the host tests: embassy-sync calls the critical-section symbols.
 critical-section = { version = "1", features = ["std"] }
 
 [features]

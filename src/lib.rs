@@ -327,6 +327,18 @@ where
         Ok(())
     }
 
+    /// Send bytes as 16-bit words, swapped. An odd last byte is padded with `\n`.
+    async fn write_words(
+        spi: &mut SPI,
+        bytes: &[u8],
+    ) -> Result<(), Error<SPI::Error, CS::Error, RESET::Error, READY::Error>> {
+        for chunk in bytes.chunks(2) {
+            let mut xfer = [if chunk.len() == 2 { chunk[1] } else { 0x0A }, chunk[0]];
+            Self::spi_transfer(spi, &mut xfer, &[]).await?;
+        }
+        Ok(())
+    }
+
     async fn receive<'m>(
         &'m mut self,
         response: &'m mut [u8],
@@ -538,40 +550,14 @@ where
                     let _cs = Cs::new(&mut self.cs).map_err(|_| SocketError::WriteError)?;
 
                     trace!("Writing prefix of {} bytes", prefix.len());
-                    for chunk in prefix.chunks(2) {
-                        let mut xfer: [u8; 2] = [0; 2];
-                        xfer[1] = chunk[0];
-                        if chunk.len() == 2 {
-                            xfer[0] = chunk[1]
-                        } else {
-                            xfer[0] = 0x0A
-                        }
-
-                        let a = xfer[0];
-                        let b = xfer[1];
-
-                        Self::spi_transfer(&mut self.spi, &mut xfer, &[a, b])
-                            .await
-                            .map_err(|_| SocketError::WriteError)?;
-                    }
+                    Self::write_words(&mut self.spi, prefix)
+                        .await
+                        .map_err(|_| SocketError::WriteError)?;
 
                     trace!("Writing data of {} bytes", data.len());
-                    for chunk in data.chunks(2) {
-                        let mut xfer: [u8; 2] = [0; 2];
-                        xfer[1] = chunk[0];
-                        if chunk.len() == 2 {
-                            xfer[0] = chunk[1]
-                        } else {
-                            xfer[0] = 0x0A
-                        }
-
-                        let a = xfer[0];
-                        let b = xfer[1];
-
-                        Self::spi_transfer(&mut self.spi, &mut xfer, &[a, b])
-                            .await
-                            .map_err(|_| SocketError::WriteError)?;
-                    }
+                    Self::write_words(&mut self.spi, data)
+                        .await
+                        .map_err(|_| SocketError::WriteError)?;
                 }
 
                 let response = self

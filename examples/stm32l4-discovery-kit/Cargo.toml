@@ -4,7 +4,7 @@ name = "stm32l4-discovery-kit"
 version = "0.1.0"
 resolver = "2"
 description = "STM32 IoT Discovery board WiFi example"
-keywords = ["wifi", "stm32l4", "networking", "iot", "stm32", "cloud"]
+keywords = ["wifi", "stm32l4", "networking", "iot", "stm32"]
 
 [workspace]
 
@@ -24,4 +24,4 @@ embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executo
 embassy-time = { version = "0.5", features = ["defmt", "defmt-timestamp-uptime-ms"] }
 embassy-stm32 = { version = "0.6", features = ["defmt", "time-driver-any", "stm32l475vg", "exti", "memory-x"] }
 
-es-wifi-driver = { path = "../../", default-features = false, features = ["defmt"] }
+es-wifi-driver = { path = "../..", default-features = false, features = ["defmt"] }
