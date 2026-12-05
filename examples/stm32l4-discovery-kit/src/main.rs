@@ -14,7 +14,7 @@ use defmt::{info, warn};
 use embassy_time::{Duration, Timer};
 use core::net::SocketAddr;
 use embedded_io_async::{Read, Write};
-use embedded_nal_async::TcpConnect;
+use embedded_nal_async::{AddrType, Dns, TcpConnect};
 use es_wifi_driver::*;
 use static_cell::StaticCell;
 
@@ -78,6 +78,12 @@ async fn main(spawner: embassy_executor::Spawner) {
             info.product_name.as_str()
         ),
         Err(e) => warn!("Cannot read the module information: {:?}", e),
+    }
+
+    // Check the DNS lookup (command D0).
+    match network.get_host_by_name("example.com", AddrType::IPv4).await {
+        Ok(ip) => info!("example.com is {}", defmt::Debug2Format(&ip)),
+        Err(e) => warn!("DNS lookup failed: {:?}", e),
     }
 
     let target = SocketAddr::new(

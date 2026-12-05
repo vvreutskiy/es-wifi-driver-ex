@@ -13,6 +13,7 @@ use embassy_stm32::{
 use defmt::{info, warn};
 use embassy_time::{Duration, Timer};
 use embedded_io_async::{Read, Write};
+use embedded_nal_async::{AddrType, Dns};
 
 
 
@@ -90,6 +91,12 @@ async fn main(spawner: embassy_executor::Spawner) {
             }
         };
         info!("Listening on port {}", port);
+        // Check the DNS lookup (command D0). It also sets the remote IP of the selected
+        // socket: no "Client connected" line must follow.
+        match network.get_host_by_name("example.com", AddrType::IPv4).await {
+            Ok(ip) => info!("example.com is {}", defmt::Debug2Format(&ip)),
+            Err(e) => warn!("DNS lookup failed: {:?}", e),
+        }
         loop {
             match listener.accept(Duration::from_secs(60)).await {
                 Ok((mut socket, peer)) => {
