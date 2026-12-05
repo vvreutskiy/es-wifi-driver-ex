@@ -59,16 +59,17 @@ impl SocketPool {
         }
     }
 
-    fn poll_open(&self, waker: &Waker, waiting: bool) -> Poll<Result<u8, ()>> {
+    /// Take a free slot, or return `None` at once when all slots are in use.
+    pub(crate) fn try_open(&self) -> Option<u8> {
         let mut sockets = self.sockets.borrow_mut();
-        let available = sockets
-            .iter()
-            .enumerate()
-            .find(|e| matches!(e, (_, SocketState::Closed)));
+        let index = sockets.iter().position(|s| *s == SocketState::Closed)?;
+        sockets[index] = SocketState::Open;
+        Some(index as u8)
+    }
 
-        if let Some((index, _)) = available {
-            sockets[index] = SocketState::Open;
-            Poll::Ready(Ok(index as u8))
+    fn poll_open(&self, waker: &Waker, waiting: bool) -> Poll<Result<u8, ()>> {
+        if let Some(index) = self.try_open() {
+            Poll::Ready(Ok(index))
         } else {
             if !waiting {
                 return match self.waiters.borrow_mut().enqueue(waker.clone()) {

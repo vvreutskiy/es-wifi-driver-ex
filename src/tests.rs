@@ -600,3 +600,18 @@ fn write_sends_each_chunk_from_its_own_part_of_the_buffer() {
     assert_eq!(writes[2][0], [b"S3=1\x0D".as_slice(), &[buf[1200]]].concat());
     assert!(writes[2][1].is_empty());
 }
+
+#[test]
+fn try_open_takes_the_free_slots_then_returns_none() {
+    let pool = crate::socket_pool::SocketPool::new();
+
+    for slot in 0..4 {
+        assert_eq!(pool.try_open(), Some(slot));
+    }
+    assert_eq!(pool.try_open(), None);
+
+    // A closed slot is free again.
+    pool.close(2);
+    pool.close(2);
+    assert_eq!(pool.try_open(), Some(2));
+}
