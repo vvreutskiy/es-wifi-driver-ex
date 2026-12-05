@@ -68,10 +68,18 @@ where
         }
     }
 
+    /// Open a socket. Waits until `run` has joined the network: before that, the module is not
+    /// reset and the commands fail or get garbage as the reply.
     pub(crate) async fn new_socket(&self) -> Result<u8, SocketError> {
-        let mut adapter = self.adapter.lock().await;
-        let handle = adapter.socket().await?;
-        Ok(handle)
+        loop {
+            {
+                let mut adapter = self.adapter.lock().await;
+                if adapter.joined {
+                    return adapter.socket().await;
+                }
+            }
+            Timer::after(Duration::from_millis(100)).await;
+        }
     }
 
     pub(crate) async fn reset(&self, ssid: &str, psk: &str) -> Result<(), Error<B::Error>> {

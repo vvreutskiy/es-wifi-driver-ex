@@ -1,9 +1,13 @@
 //! Tests of the driver with a mock bus. The replies are the ones that the module sends.
 
+use crate::EsWifi;
 use crate::bus::Bus;
 use crate::error::{JoinError, SocketError};
 use crate::transport::DriverState;
 use embassy_futures::block_on;
+use embassy_futures::select::{Either, select};
+use embassy_time::{Duration, Timer};
+use embedded_nal_async::TcpConnect;
 use std::collections::VecDeque;
 
 const OK: &[u8] = b"\r\nOK\r\n> ";
@@ -325,4 +329,32 @@ fn rearm_and_stop_server_send_the_server_commands() {
         sent(&driver),
         ["P0=0\r\n", "P5=10\r", "P0=0\r\n", "P5=0\r\n"]
     );
+}
+
+#[test]
+fn connect_waits_for_the_join_and_sends_nothing_before() {
+    let connected = b"\r\n[TCP  RC] Connecting to 192.168.100.102\r\nOK\r\n> ";
+    let replies: [&[u8]; 5] = [OK, OK, OK, OK, connected];
+    let wifi = EsWifi::new(Mock {
+        replies: replies.iter().map(|reply| reply.to_vec()).collect(),
+        ..Mock::default()
+    });
+    let remote = "192.168.100.102:8088".parse().unwrap();
+
+    // Not joined: connect does not finish, and it has not touched the module.
+    let result = block_on(select(
+        wifi.connect(remote),
+        Timer::after(Duration::from_millis(300)),
+    ));
+    assert!(matches!(result, Either::Second(())));
+    assert!(block_on(wifi.adapter.lock()).bus.writes.is_empty());
+
+    // Joined: connect sends the commands.
+    block_on(wifi.adapter.lock()).joined = true;
+    let result = block_on(select(
+        wifi.connect(remote),
+        Timer::after(Duration::from_secs(5)),
+    ));
+    assert!(matches!(result, Either::First(Ok(_))));
+    assert_eq!(block_on(wifi.adapter.lock()).bus.writes.len(), 5);
 }
