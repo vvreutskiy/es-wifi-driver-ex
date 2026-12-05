@@ -24,20 +24,9 @@ Lower value:
 
 ## Issues
 
-### Reconnect (fixed 2026-12-06)
-
-The client example failed after 1 to 3 minutes of reconnects. There were 3 causes, all in the SPI read path:
-
-- The module sends words of two NAK bytes (stuffing) while it has no data, and holds the ready pin high. `Pins::read` kept them as data (`ffe0eb3`).
-- After a command the module needs some time to pull the ready pin low. The wait for high returned at once, so the read started too early and the replies shifted by one (`605b1e6`).
-- The first connect ran before the join (`1f05875`).
-
-Two soak runs of about 350 connect cycles each had no error. Before, a run failed after 54 to 213 cycles.
-Repeat the soak after a change to `src/bus.rs`: run the client example for 7 minutes against an echo server.
-
 ### Other issues
 - A panic ends in a HardFault in `__aeabi_memclr8` after the panic message. Not investigated.
-- The Wi-Fi join often failed 2 or 3 times before it worked. Each retry takes about 13 s. The read path fixes above may have removed this: the last 4 board runs joined at the first try. Count the join failures over about 10 starts before you close this item.
+- The Wi-Fi join often failed 2 or 3 times before it worked. Each retry takes about 13 s. The read path fixes of 2026-12-06 (stuffing, ready pin wait) may have removed this: the last 4 board runs joined at the first try. Count the join failures over about 10 starts before you close this item.
 - A read on a closed client returns `ReadError`, not `Ok(0)`.
 
 ### Verify on hardware
