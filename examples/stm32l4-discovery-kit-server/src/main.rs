@@ -10,8 +10,8 @@ use embassy_stm32::{
     spi,
     time::Hertz,
 };
-use defmt::info;
-use embassy_time::Duration;
+use defmt::{info, warn};
+use embassy_time::{Duration, Timer};
 use embedded_io_async::{Read, Write};
 
 
@@ -67,7 +67,14 @@ async fn main(spawner: embassy_executor::Spawner) {
     let port: u16 = env!("LISTEN_PORT").parse().unwrap();
     loop {
         // The server stops when the listener is dropped.
-        let mut listener = network.listen(port).await.unwrap();
+        let mut listener = match network.listen(port).await {
+            Ok(listener) => listener,
+            Err(e) => {
+                warn!("Cannot listen: {:?}", e);
+                Timer::after(Duration::from_secs(1)).await;
+                continue;
+            }
+        };
         info!("Listening on port {}", port);
         loop {
             match listener.accept(Duration::from_secs(60)).await {
@@ -96,6 +103,9 @@ async fn main(spawner: embassy_executor::Spawner) {
 async fn network_task(adapter: &'static WifiAdapter) {
     loop {
         // Set the values in the .env file. See .env.example.
-        let _ = adapter.run(env!("WIFI_SSID"), env!("WIFI_PSK")).await;
+        if let Err(e) = adapter.run(env!("WIFI_SSID"), env!("WIFI_PSK")).await {
+            warn!("The driver stopped: {:?}", defmt::Debug2Format(&e));
+        }
+        Timer::after(Duration::from_secs(1)).await;
     }
 }

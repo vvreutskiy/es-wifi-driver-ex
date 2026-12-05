@@ -10,6 +10,7 @@ use embassy_stm32::{
     spi,
     time::Hertz,
 };
+use defmt::{info, warn};
 use embassy_time::{Duration, Timer};
 use core::net::SocketAddr;
 use embedded_io_async::{Read, Write};
@@ -71,19 +72,41 @@ async fn main(spawner: embassy_executor::Spawner) {
     );
 
     loop {
-        let mut connection = network.connect(target).await.unwrap();
-        connection.write(MESSAGE).await.unwrap();
-        let mut rx = [0; 256];
-        let l = connection.read(&mut rx[..]).await.unwrap();
-        assert_eq!(MESSAGE.len(), l);
+        // An error is not fatal: the driver can join the network again. Try again.
+        if let Err(e) = exchange(network, target).await {
+            warn!("Exchange failed: {:?}", e);
+        }
         Timer::after(Duration::from_secs(1)).await;
     }
+}
+
+/// Connect, send the message, and read the echo.
+async fn exchange(network: &WifiAdapter, target: SocketAddr) -> Result<(), SocketError> {
+    let mut connection = network.connect(target).await?;
+    connection.write_all(MESSAGE).await?;
+
+    let mut rx = [0; 256];
+    let expected = MESSAGE.len().min(rx.len());
+    let mut received = 0;
+    // The echo can arrive in several pieces.
+    while received < expected {
+        received += connection.read(&mut rx[received..expected]).await?;
+    }
+    if rx[..expected] == MESSAGE[..expected] {
+        info!("Echo received: {} bytes", received);
+    } else {
+        warn!("The echo differs from the message");
+    }
+    Ok(())
 }
 
 #[embassy_executor::task]
 async fn network_task(adapter: &'static WifiAdapter) {
     loop {
         // Set the values in the .env file. See .env.example.
-        let _ = adapter.run(env!("WIFI_SSID"), env!("WIFI_PSK")).await;
+        if let Err(e) = adapter.run(env!("WIFI_SSID"), env!("WIFI_PSK")).await {
+            warn!("The driver stopped: {:?}", defmt::Debug2Format(&e));
+        }
+        Timer::after(Duration::from_secs(1)).await;
     }
 }
