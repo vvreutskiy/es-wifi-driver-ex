@@ -10,10 +10,13 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 ## Features
 
 * Implements `embedded-nal-async` traits
-* Implements `embedded-io` traits
+* Implements `embedded-io-async` traits
+* TCP server: `EsWifi::listen` and `EsWifiListener::accept`, one client at a time
 * Full async support, based on `embassy` libraries
 
 ## Examples
 
-See [examples/stm32l4-discovery-kit](examples/stm32l4-discovery-kit) for an example that works the B-L475E-IOT01A board.
+For the B-L475E-IOT01A board:
 
+* [examples/stm32l4-discovery-kit](examples/stm32l4-discovery-kit): a TCP client that sends a message and expects an echo.
+* [examples/stm32l4-discovery-kit-server](examples/stm32l4-discovery-kit-server): a TCP echo server.

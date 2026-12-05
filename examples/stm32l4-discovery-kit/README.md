@@ -1,38 +1,31 @@
-# STM32 IOT01A example
+# STM32 IOT01A client example
 
-This example application runs out of the box on the STM32 IOT01A development kits. 
+This example runs on the STM32 IOT01A development kits (B-L475E-IOT01A).
 
-It uses the on board WiFi and the temperature sensor to send data to a TCP server and expects to receive the same data back (The typical echo server).
+It joins a WiFi network, connects to a TCP server, sends a message and expects to receive the same data back (a typical echo server).
 
 NOTE: There are multiple variants of this kit, so the example might need modifications.
 
 ## Prerequisites
 
-### Hardware
-
-* STM32 IOT01A development kit
-
-### Software
-
-* To build the example, you need to have link:https://rustup.rs/[rustup].
-* To flash the example on the device, you need `probe-run` installed (`cargo install probe-run`).
+* [rustup](https://rustup.rs/). The toolchain and the target come from `rust-toolchain.toml`.
+* [probe-rs](https://probe.rs/) to flash the board: `cargo install probe-rs-tools`.
+* An echo server that the board can reach, for example `ncat -l -k -p 8088 --exec /bin/cat`.
 
 ## Configuring
 
-Modify `main.rs` to use credentials for your local WiFi network.
+Copy `.env.example` to `.env` and edit the values: the WiFi name and password, and the host, port and text to send. Cargo does not read `.env` itself; `build.rs` passes the values to the compiler. A variable that is set in the shell overrides `.env`.
 
 ## Running
 
-To run the firmware using a given chip:
-
-----
+```
 cargo run --release
-----
+```
 
 ## Troubleshooting
 
-If you’re experiencing problems, try setting the `VID:PID` values to that of your probe (you can find that from lsusb once your board is powered).
+If you have more than one probe, select one with its `VID:PID` (see `probe-rs list`):
 
-----
-<ENV> cargo run <ARGS> -- --probe <VID>:<PID>
-----
+```
+cargo run --release -- --probe <VID>:<PID>
+```

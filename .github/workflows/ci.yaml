@@ -11,12 +11,18 @@ env:
 
 jobs:
   build:
-    runs-on: ubuntu-20.04
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
 
       - name: Build and test
         run: cargo test
 
-      - name: Build example
-        run: cd examples/stm32l4-discovery-kit && cargo build
+      - name: Build for the target
+        run: cargo build --no-default-features --features defmt --target thumbv7em-none-eabihf
+
+      - name: Build examples
+        run: |
+          for example in examples/*/; do
+            (cd "$example" && cp .env.example .env && cargo build)
+          done
