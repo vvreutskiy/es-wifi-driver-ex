@@ -582,3 +582,21 @@ fn get_host_by_name_accepts_either() {
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].concat(), b"D0=example.com\x0D\x0A");
 }
+
+#[test]
+fn write_sends_each_chunk_from_its_own_part_of_the_buffer() {
+    let buf: Vec<u8> = (0..1201u32).map(|i| (i % 251) as u8).collect();
+    let mut driver = driver(&[OK, b"\x0D\x0A1200\x0D\x0AOK\x0D\x0A> ", b"\x0D\x0A1\x0D\x0AOK\x0D\x0A> "]);
+
+    let len = block_on(driver.write(0, &buf)).unwrap();
+
+    assert_eq!(len, 1201);
+    let writes = &driver.bus.writes;
+    assert_eq!(writes.len(), 3);
+    // "S3=1200\r" has an even length.
+    assert_eq!(writes[1][0], b"S3=1200\x0D");
+    assert_eq!(writes[1][1], &buf[..1200]);
+    // "S3=1\r" has an odd length, so it takes the data byte 1200.
+    assert_eq!(writes[2][0], [b"S3=1\x0D".as_slice(), &[buf[1200]]].concat());
+    assert!(writes[2][1].is_empty());
+}

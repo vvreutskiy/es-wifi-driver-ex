@@ -48,53 +48,51 @@ where
         .await
     }
 
+    /// Send `data` (not empty) with one `S3` command. Returns the length that the module reports.
+    pub(crate) async fn s3(&mut self, data: &[u8]) -> Result<usize, SocketError> {
+        let mut response = [0u8; 32];
+        let mut prefix = command!(16, "S3={}", data.len()).into_bytes();
+
+        // An odd prefix takes the first data byte, so that the transfer has an even length.
+        let (prefix, data) = if prefix.len() % 2 == 0 {
+            (&prefix[..], data)
+        } else {
+            prefix.push(data[0]).unwrap();
+            (&prefix[..], &data[1..])
+        };
+
+        trace!("Writing {} and {} bytes", prefix.len(), data.len());
+        self.bus
+            .write(&[prefix, data])
+            .await
+            .map_err(|_| SocketError::WriteError)?;
+
+        let response = self
+            .receive(&mut response)
+            .await
+            .map_err(|_| SocketError::WriteError)?;
+
+        if let Ok((_, WriteResponse::Ok(len))) = parser::write_response(response) {
+            Ok(len)
+        } else {
+            trace!("Error reading response");
+            trace!("response:  {:?}", core::str::from_utf8(response).unwrap());
+            Err(SocketError::WriteError)
+        }
+    }
+
     pub(crate) async fn write(&mut self, handle: u8, buf: &[u8]) -> Result<usize, SocketError> {
         let mut response = [0u8; 32];
-        let mut remaining = buf.len();
-        trace!("Write request with {} bytes", remaining);
+        trace!("Write request with {} bytes", buf.len());
         self.at(
             command!(8, "P0={}", handle),
             &mut response,
             SocketError::WriteError,
         )
         .await?;
-        while remaining > 0 {
-            // info!("Writing buf with len {}", len);
-
-            let to_send = core::cmp::min(1200, remaining);
-            trace!("Writing {} bytes to adapter", to_send);
-
-            async {
-                let mut prefix = command!(16, "S3={}", to_send).into_bytes();
-
-                let (prefix, data) = if prefix.len() % 2 == 0 {
-                    (&prefix[..], &buf[..to_send])
-                } else {
-                    prefix.push(buf[0]).unwrap();
-                    (&prefix[..], &buf[1..to_send])
-                };
-
-                trace!("Writing {} and {} bytes", prefix.len(), data.len());
-                self.bus
-                    .write(&[prefix, data])
-                    .await
-                    .map_err(|_| SocketError::WriteError)?;
-
-                let response = self
-                    .receive(&mut response)
-                    .await
-                    .map_err(|_| SocketError::WriteError)?;
-
-                if let Ok((_, WriteResponse::Ok(len))) = parser::write_response(response) {
-                    remaining -= to_send;
-                    Ok(len)
-                } else {
-                    trace!("Error reading response");
-                    trace!("response:  {:?}", core::str::from_utf8(response).unwrap());
-                    Err(SocketError::WriteError)
-                }
-            }
-            .await?;
+        for chunk in buf.chunks(1200) {
+            trace!("Writing {} bytes to adapter", chunk.len());
+            self.s3(chunk).await?;
         }
         Ok(buf.len())
     }
