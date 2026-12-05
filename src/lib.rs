@@ -161,9 +161,8 @@ where
     async fn wait_ready(
         &mut self,
     ) -> Result<(), Error<SPI::Error, CS::Error, RESET::Error, READY::Error>> {
-        while self.ready.is_low().map_err(Error::READY)? {
-            self.ready.wait_for_any_edge().await.map_err(Error::READY)?;
-        }
+        // Level-sensitive wait: an edge can be missed between the level check and the wait.
+        self.ready.wait_for_high().await.map_err(Error::READY)?;
         Ok(())
     }
 
