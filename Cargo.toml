@@ -28,6 +28,7 @@ embedded-io-async = "0.7"
 [dev-dependencies]
 # Needed to link the host tests: embassy-sync calls the critical-section symbols.
 critical-section = { version = "1", features = ["std"] }
+embassy-futures = "0.1"
 
 [features]
 std = ["embassy-time/std", "embassy-time/generic-queue-8"]

@@ -1,0 +1,266 @@
+//! Tests of the driver with a mock bus. The replies are the ones that the module sends.
+
+use crate::bus::Bus;
+use crate::error::{JoinError, SocketError};
+use crate::transport::DriverState;
+use embassy_futures::block_on;
+use std::collections::VecDeque;
+
+const OK: &[u8] = b"\r\nOK\r\n> ";
+const ERROR: &[u8] = b"\r\n-1\r\nERROR\r\n> ";
+
+/// A module that records what the driver writes and answers with the given replies.
+#[derive(Default)]
+struct Mock {
+    /// One entry for each `write` call, with its parts.
+    writes: Vec<Vec<Vec<u8>>>,
+    replies: VecDeque<Vec<u8>>,
+    resets: usize,
+}
+
+impl Bus for Mock {
+    type Error = ();
+
+    async fn reset(&mut self) {
+        self.resets += 1;
+    }
+
+    async fn read_prompt(&mut self, prompt: &mut [u8]) -> Result<usize, ()> {
+        prompt[..4].copy_from_slice(b"\r\n> ");
+        Ok(4)
+    }
+
+    async fn write(&mut self, parts: &[&[u8]]) -> Result<(), ()> {
+        self.writes
+            .push(parts.iter().map(|part| part.to_vec()).collect());
+        Ok(())
+    }
+
+    async fn read(&mut self, response: &mut [u8]) -> Result<usize, ()> {
+        let reply = self.replies.pop_front().ok_or(())?;
+        response[..reply.len()].copy_from_slice(&reply);
+        Ok(reply.len())
+    }
+}
+
+fn driver(replies: &[&[u8]]) -> DriverState<Mock> {
+    DriverState::new(Mock {
+        replies: replies.iter().map(|reply| reply.to_vec()).collect(),
+        ..Mock::default()
+    })
+}
+
+/// The commands that the driver sent, one string for each `write` call.
+fn sent(driver: &DriverState<Mock>) -> Vec<String> {
+    driver
+        .bus
+        .writes
+        .iter()
+        .map(|parts| String::from_utf8_lossy(&parts.concat()).into_owned())
+        .collect()
+}
+
+#[test]
+fn start_resets_the_module_and_turns_off_verbose_mode() {
+    let mut driver = driver(&[OK]);
+    driver.joined = true;
+
+    block_on(driver.start()).unwrap();
+
+    assert_eq!(driver.bus.resets, 1);
+    assert!(!driver.joined);
+    assert_eq!(driver.generation, 1);
+    // An odd command is padded with a newline.
+    assert_eq!(sent(&driver), ["MT=1\r\n"]);
+}
+
+#[test]
+fn at_ok_checks_the_reply() {
+    let mut driver = driver(&[OK, ERROR]);
+
+    assert!(block_on(driver.at_ok(command!(8, "P0={}", 1), SocketError::OpenError)).is_ok());
+    let result = block_on(driver.at_ok(command!(8, "P0={}", 1), SocketError::OpenError));
+
+    assert!(matches!(result, Err(SocketError::OpenError)));
+    assert_eq!(sent(&driver), ["P0=1\r\n", "P0=1\r\n"]);
+}
+
+#[test]
+fn at_maps_a_bus_error() {
+    let mut driver = driver(&[]);
+    let mut response = [0u8; 16];
+
+    let result = block_on(driver.at(command!(8, "P0=1"), &mut response, SocketError::ReadError));
+
+    assert!(matches!(result, Err(SocketError::ReadError)));
+}
+
+#[test]
+fn join_sends_the_credentials_and_returns_the_address() {
+    let join = b"\r\n[JOIN   ] mynet,192.168.100.27,0,0\r\nOK\r\n> ";
+    let mut driver = driver(&[OK, OK, OK, OK, join]);
+
+    let ip = block_on(driver.join_wep("mynet", "secret")).unwrap();
+
+    assert_eq!(ip.to_string(), "192.168.100.27");
+    assert_eq!(
+        sent(&driver),
+        [
+            "CB=2\r\n",
+            "C1=mynet\r\n",
+            "C2=secret\r",
+            "C3=4\r\n",
+            "C0\r\n"
+        ]
+    );
+}
+
+#[test]
+fn join_fails_when_the_module_cannot_associate() {
+    let failed = b"\r\n[JOIN   ] Failed\r\nERROR\r\n> ";
+    let mut driver = driver(&[OK, OK, OK, OK, failed]);
+
+    let result = block_on(driver.join_wep("mynet", "secret"));
+
+    assert!(matches!(result, Err(JoinError::UnableToAssociate)));
+}
+
+#[test]
+fn connect_sends_the_socket_settings() {
+    let connected = b"\r\n[TCP  RC] Connecting to 192.168.100.102:8088\r\nOK\r\n> ";
+    let mut driver = driver(&[OK, OK, OK, OK, connected]);
+    let handle = block_on(driver.socket()).unwrap();
+
+    block_on(driver.connect(handle, "192.168.100.102:8088".parse().unwrap())).unwrap();
+
+    assert_eq!(
+        sent(&driver),
+        [
+            "P0=0\r\n",
+            "P1=0\r\n",
+            "P3=192.168.100.102\r\n",
+            "P4=8088\r",
+            "P6=1\r\n"
+        ]
+    );
+    assert!(driver.is_connected(handle).unwrap());
+}
+
+#[test]
+fn connect_fails_on_an_error_reply() {
+    let mut driver = driver(&[OK, OK, OK, OK, ERROR]);
+    let handle = block_on(driver.socket()).unwrap();
+
+    let result = block_on(driver.connect(handle, "192.168.100.102:8088".parse().unwrap()));
+
+    assert!(matches!(result, Err(SocketError::ConnectError)));
+    assert!(!driver.is_connected(handle).unwrap());
+}
+
+#[test]
+fn write_sends_the_prefix_and_the_data_in_one_transfer() {
+    let mut driver = driver(&[OK, b"\r\n5\r\nOK\r\n> "]);
+
+    let len = block_on(driver.write(0, b"hello")).unwrap();
+
+    assert_eq!(len, 5);
+    assert_eq!(sent(&driver)[0], "P0=0\r\n");
+    // The prefix "S3=5\r" has an odd length, so it takes the first data byte.
+    let parts = &driver.bus.writes[1];
+    assert_eq!(parts[0], b"S3=5\rh");
+    assert_eq!(parts[1], b"ello");
+}
+
+#[test]
+fn write_fails_on_an_error_reply() {
+    let mut driver = driver(&[OK, b"\r\n-1\r\nOK\r\n> "]);
+
+    let result = block_on(driver.write(0, b"hello"));
+
+    assert!(matches!(result, Err(SocketError::WriteError)));
+}
+
+#[test]
+fn read_returns_the_data() {
+    let mut driver = driver(&[OK, OK, OK, b"\r\nhello\r\nOK\r\n> "]);
+    let mut buf = [0u8; 16];
+
+    let len = block_on(driver.read(0, &mut buf)).unwrap();
+
+    assert_eq!(&buf[..len], b"hello");
+    assert_eq!(sent(&driver), ["P0=0\r\n", "R1=16\r", "R3=1\r\n", "R0\r\n"]);
+}
+
+#[test]
+fn read_fails_on_an_error_reply() {
+    let mut driver = driver(&[OK, OK, OK, ERROR]);
+    let mut buf = [0u8; 16];
+
+    let result = block_on(driver.read(0, &mut buf));
+
+    assert!(matches!(result, Err(SocketError::ReadError)));
+}
+
+#[test]
+fn close_stops_the_client() {
+    let mut driver = driver(&[OK, b"\r\n\r\nOK\r\n> "]);
+
+    block_on(driver.close(0)).unwrap();
+
+    assert_eq!(sent(&driver), ["P0=0\r\n", "P6=0\r\n"]);
+}
+
+#[test]
+fn listen_sends_the_server_settings() {
+    let mut driver = driver(&[OK, OK, OK, OK, OK, OK]);
+
+    block_on(driver.listen(1, 8080)).unwrap();
+
+    assert_eq!(
+        sent(&driver),
+        [
+            "P0=1\r\n",
+            "PK=1,3000\r",
+            "P1=0\r\n",
+            "P8=1\r\n",
+            "P2=8080\r",
+            "P5=11\r"
+        ]
+    );
+}
+
+#[test]
+fn listen_stops_at_the_first_error() {
+    let mut driver = driver(&[OK, OK, ERROR]);
+
+    let result = block_on(driver.listen(1, 8080));
+
+    assert!(matches!(result, Err(SocketError::ListenError)));
+    assert_eq!(sent(&driver).len(), 3);
+}
+
+#[test]
+fn poll_accept_returns_the_client() {
+    let idle = b"\r\n0,0.0.0.0,8080,0.0.0.0,0,1,0,1,1,0,1,3000\r\nOK\r\n> ";
+    let busy = b"\r\n0,192.168.100.101,8080,0.0.0.0,54885,1,0,1,1,0,1,3000\r\nOK\r\n> ";
+    let mut driver = driver(&[OK, OK, idle, OK, OK, busy]);
+
+    assert_eq!(block_on(driver.poll_accept(0)).unwrap(), None);
+    let peer = block_on(driver.poll_accept(0)).unwrap().unwrap();
+
+    assert_eq!(peer.to_string(), "192.168.100.101:54885");
+    assert_eq!(sent(&driver)[..3], ["MR\r\n", "P0=0\r\n", "P?\r\n"]);
+}
+
+#[test]
+fn rearm_and_stop_server_send_the_server_commands() {
+    let mut driver = driver(&[OK, OK, OK, OK]);
+
+    block_on(driver.rearm(0)).unwrap();
+    block_on(driver.stop_server(0));
+
+    assert_eq!(
+        sent(&driver),
+        ["P0=0\r\n", "P5=10\r", "P0=0\r\n", "P5=0\r\n"]
+    );
+}

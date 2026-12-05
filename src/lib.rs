@@ -24,6 +24,9 @@ mod tcp;
 mod transport;
 mod wifi;
 
+#[cfg(all(test, feature = "std"))]
+mod tests;
+
 pub use bus::{Bus, PinError, Pins};
 pub use error::{Error, JoinError, SocketError};
 pub use server::EsWifiListener;

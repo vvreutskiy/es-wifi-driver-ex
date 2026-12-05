@@ -65,6 +65,5 @@ The fault is in the repeated connect and close sequence.
 ## Improvements
 
 - Put TLS, UDP, scan, and ping behind Cargo features to save flash.
-- Write unit tests for the driver with a mock `Bus` (no hardware). Needs an async executor in the dev dependencies.
 - Implement `embedded_nal_async::Dns` (`D0`; reverse lookup returns an error) and `UdpStack` (`ConnectedUdp`, `UnconnectedUdp`). Both traits exist in `embedded-nal-async` 0.9.
 - Make `Bus::reset` return an error instead of a panic when a reset or wakeup pin fails.
