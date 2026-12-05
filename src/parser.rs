@@ -304,6 +304,44 @@ pub(crate) fn i_info(reply: &[u8]) -> Option<crate::AppInfo> {
     })
 }
 
+fn z_number<T: core::str::FromStr>(field: &[u8]) -> Option<T> {
+    core::str::from_utf8(field).ok()?.parse().ok()
+}
+
+/// Parse a MAC address such as `C4:7F:51:8D:17:83`.
+fn z_mac(field: &[u8]) -> Option<[u8; 6]> {
+    let mut mac = [0u8; 6];
+    let mut parts = field.split(|b| *b == b':');
+    for byte in &mut mac {
+        let part = parts.next().filter(|p| p.len() == 2)?;
+        *byte = u8::from_str_radix(core::str::from_utf8(part).ok()?, 16).ok()?;
+    }
+    parts.next().is_none().then_some(mac)
+}
+
+/// Parse the reply of `Z?`: 10 fields, separated by commas, then the product name.
+/// Firmware C3.5.2.7 sends 2 fields between the WPS pin and the MAC. The manual shows 1.
+pub(crate) fn z_settings(reply: &[u8]) -> Option<crate::SystemSettings> {
+    let line = value_line(reply)?;
+    let (rest, (configuration, wps_pin, reserved1, reserved2, mac, ap_ip)) =
+        (i_field, i_field, i_field, i_field, i_field, i_field).parse(line).ok()?;
+    let (name, (ps_mode, radio_mode, beacon, previous_beacon)) =
+        (i_field, i_field, i_field, i_field).parse(rest).ok()?;
+    let raw = |f| heapless::String::try_from(core::str::from_utf8(f).ok()?).ok();
+    Some(crate::SystemSettings {
+        configuration: z_number(configuration)?,
+        wps_pin: raw(wps_pin)?,
+        reserved: [raw(reserved1)?, raw(reserved2)?],
+        mac: z_mac(mac)?,
+        ap_ip: z_number(ap_ip)?,
+        power_save_mode: z_number(ps_mode)?,
+        radio_mode: z_number(radio_mode)?,
+        current_beacon: z_number(beacon)?,
+        previous_beacon: z_number(previous_beacon)?,
+        product_name: i_string(name)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -334,6 +372,49 @@ mod tests {
         // A field longer than 32 bytes.
         let long = b"\x0D\x0Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,b,c,d,e,1,n\x0D\x0AOK\x0D\x0A> ";
         assert!(super::i_info(long).is_none());
+    }
+
+    // Captured from a B-L475E-IOT01A board (firmware C3.5.2.7), not joined.
+    const Z_REPLY: &[u8] = b"\x0D\x0A1,00000000,0000,0000,C4:7F:51:8D:17:83,192.168.10.1,0,0,0,0,Inventek eS-WiFi\x0D\x0AOK\x0D\x0A> ";
+
+    #[test]
+    fn test_z_settings() {
+        let s = super::z_settings(Z_REPLY).unwrap();
+        assert_eq!(s.configuration, 1);
+        assert_eq!(s.wps_pin, "00000000");
+        assert_eq!(s.reserved, ["0000", "0000"]);
+        assert_eq!(s.mac, [0xC4, 0x7F, 0x51, 0x8D, 0x17, 0x83]);
+        assert_eq!(s.ap_ip, core::net::Ipv4Addr::new(192, 168, 10, 1));
+        assert_eq!(s.power_save_mode, 0);
+        assert_eq!(s.radio_mode, 0);
+        assert_eq!(s.current_beacon, 0);
+        assert_eq!(s.previous_beacon, 0);
+        assert_eq!(s.product_name, "Inventek eS-WiFi");
+    }
+
+    #[test]
+    fn test_z_settings_malformed() {
+        let z = |line: &[u8]| {
+            let mut reply = heapless::Vec::<u8, 128>::new();
+            reply.extend_from_slice(b"\x0D\x0A").unwrap();
+            reply.extend_from_slice(line).unwrap();
+            reply.extend_from_slice(b"\x0D\x0AOK\x0D\x0A> ").unwrap();
+            super::z_settings(&reply)
+        };
+        assert!(super::z_settings(b"\x0D\x0A-1\x0D\x0AERROR\x0D\x0A> ").is_none());
+        // The manual format: 1 field less than the real reply.
+        assert!(z(b"1,00000000,0000,C4:7F:51:8D:17:83,192.168.10.1,0,0,0,0,n").is_none());
+        // No product name.
+        assert!(z(b"1,00000000,0000,0000,C4:7F:51:8D:17:83,192.168.10.1,0,0,0,0").is_none());
+        // Bad MAC: too short, too long, not hex.
+        assert!(z(b"1,0,0,0,C4:7F:51:8D:17,192.168.10.1,0,0,0,0,n").is_none());
+        assert!(z(b"1,0,0,0,C4:7F:51:8D:17:83:00,192.168.10.1,0,0,0,0,n").is_none());
+        assert!(z(b"1,0,0,0,C4:7F:51:8D:17:XY,192.168.10.1,0,0,0,0,n").is_none());
+        // Bad IP and a field that is not a number.
+        assert!(z(b"1,0,0,0,C4:7F:51:8D:17:83,192.168.10,0,0,0,0,n").is_none());
+        assert!(z(b"1,0,0,0,C4:7F:51:8D:17:83,192.168.10.1,x,0,0,0,n").is_none());
+        // The good line passes, so the cases above fail for the given reason.
+        assert!(z(b"1,0,0,0,C4:7F:51:8D:17:83,192.168.10.1,0,0,0,0,n").is_some());
     }
 
     // The CS and CR replies are inferred from the ST driver, not captured from a board.

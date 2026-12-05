@@ -330,6 +330,52 @@ fn app_info_waits_for_the_join_and_sends_nothing_before() {
 }
 
 #[test]
+fn system_settings_reads_the_settings() {
+    // Captured from a B-L475E-IOT01A board (firmware C3.5.2.7), not joined.
+    let reply = b"\x0D\x0A1,00000000,0000,0000,C4:7F:51:8D:17:83,192.168.10.1,0,0,0,0,Inventek eS-WiFi\x0D\x0AOK\x0D\x0A> ";
+    let mut driver = driver(&[reply]);
+
+    let settings = block_on(driver.system_settings()).unwrap();
+
+    assert_eq!(settings.mac, [0xC4, 0x7F, 0x51, 0x8D, 0x17, 0x83]);
+    assert_eq!(settings.ap_ip, core::net::Ipv4Addr::new(192, 168, 10, 1));
+    assert_eq!(settings.product_name, "Inventek eS-WiFi");
+    assert_eq!(sent(&driver), ["Z?\x0D\x0A"]);
+}
+
+#[test]
+fn system_settings_fails_on_an_error_reply() {
+    let mut driver = driver(&[ERROR]);
+
+    let result = block_on(driver.system_settings());
+
+    assert!(matches!(result, Err(SocketError::ReadError)));
+}
+
+#[test]
+fn system_settings_fails_on_a_bus_error() {
+    let wifi = EsWifi::new(Mock::default());
+    block_on(wifi.adapter.lock()).joined = true;
+
+    let result = block_on(wifi.system_settings());
+
+    assert!(matches!(result, Err(SocketError::ReadError)));
+}
+
+#[test]
+fn system_settings_waits_for_the_join_and_sends_nothing_before() {
+    let wifi = EsWifi::new(Mock::default());
+
+    let result = block_on(select(
+        wifi.system_settings(),
+        Timer::after(Duration::from_millis(300)),
+    ));
+
+    assert!(matches!(result, Either::Second(())));
+    assert!(block_on(wifi.adapter.lock()).bus.writes.is_empty());
+}
+
+#[test]
 fn disconnect_leaves_the_network_and_ends_the_listeners() {
     let mut driver = driver(&[b"\r\n\r\nOK\r\n> "]);
     driver.joined = true;

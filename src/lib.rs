@@ -124,6 +124,21 @@ where
         }
     }
 
+    /// Return the system settings (command `Z?`). Waits until `run` has joined the network:
+    /// before that, the module is not reset. Returns `ReadError` when the command fails or
+    /// the reply has a bad format.
+    pub async fn system_settings(&self) -> Result<SystemSettings, SocketError> {
+        loop {
+            {
+                let mut adapter = self.adapter.lock().await;
+                if adapter.joined {
+                    return adapter.system_settings().await;
+                }
+            }
+            Timer::after(Duration::from_millis(100)).await;
+        }
+    }
+
     /// Leave the Wi-Fi network (command `CD`). Returns `CloseError` when the command fails.
     ///
     /// Listeners return `AcceptError` after this call, and `listen` waits until the network
@@ -196,6 +211,32 @@ pub struct AppInfo {
     pub rtos: heapless::String<32>,
     /// CPU clock in Hz.
     pub cpu_clock_hz: u32,
+    /// Product name, set with the `ZN` command. It can contain spaces.
+    pub product_name: heapless::String<32>,
+}
+
+/// The reply of the `Z?` command. The numbers are raw values: the manual does not give
+/// their meanings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemSettings {
+    /// Configuration, for example `1`.
+    pub configuration: u8,
+    /// WPS pin (`Z7`), as text: it can start with zeros.
+    pub wps_pin: heapless::String<8>,
+    /// Two reserved fields, for example `0000`. The manual shows only one.
+    pub reserved: [heapless::String<8>; 2],
+    /// MAC address (`Z4`, `Z5`).
+    pub mac: [u8; 6],
+    /// Access point IP address (`Z6`).
+    pub ap_ip: core::net::Ipv4Addr,
+    /// Power save mode.
+    pub power_save_mode: u8,
+    /// Radio mode.
+    pub radio_mode: u8,
+    /// Current beacon.
+    pub current_beacon: u16,
+    /// Previous beacon.
+    pub previous_beacon: u16,
     /// Product name, set with the `ZN` command. It can contain spaces.
     pub product_name: heapless::String<32>,
 }
