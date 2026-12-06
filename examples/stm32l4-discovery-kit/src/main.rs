@@ -96,7 +96,7 @@ async fn main(spawner: embassy_executor::Spawner) {
         env!("TARGET_PORT").parse().unwrap(),
     );
 
-    if let Some(port) = UDP_PORT {
+    if let Some(port) = UDP_PORT.filter(|p| !p.is_empty()) {
         let target = SocketAddr::new(target.ip(), port.parse().unwrap());
         // `network` is a `&'static mut`, and `UdpStack` is for `&EsWifi`: the task takes a
         // `&'static WifiAdapter`, and the UDP calls are in functions with that type.

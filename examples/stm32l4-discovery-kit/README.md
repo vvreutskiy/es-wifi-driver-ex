@@ -11,7 +11,7 @@ NOTE: There are multiple variants of this kit, so the example might need modific
 * [rustup](https://rustup.rs/). The toolchain and the target come from `rust-toolchain.toml`.
 * [probe-rs](https://probe.rs/) to flash the board: `cargo install probe-rs-tools`.
 * An echo server that the board can reach, for example `ncat -l -k -p 8088 --exec /bin/cat`.
-* For the optional UDP check (`UDP_PORT` in `.env`): a UDP echo server on `TARGET_HOST`. The board also listens on UDP port 8091 and sends back each datagram that it gets: send one to the board.
+* For the optional UDP check (`UDP_PORT` in `.env`): a UDP echo server on `TARGET_HOST`, for example `socat UDP4-RECVFROM:8089,fork EXEC:cat` (the board was tested against a small python3 asyncio echo on a Orange Pi 5). The board also listens on UDP port 8091 and sends back each datagram that it gets: send one to the board.
 
 ## Configuring
 
