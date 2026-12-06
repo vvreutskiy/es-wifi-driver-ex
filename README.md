@@ -32,6 +32,7 @@ Checked on the board (firmware C3.5.2.7):
 * Certificate sets 0 to 2 are write-once. The driver uses set 3.
 * The client identity must be RSA-2048 (`BEGIN RSA PRIVATE KEY`), because the module needs a CA, a client certificate and a client key together. The server does not have to check them.
 * `set_tls_credentials` writes flash: call it only when the files change.
+* The example's `tls/` files are dummies. `tls/client.key` is a public key that only satisfies the module; never use it for anything else. The dummy certificates expire on 2027-01-05, and whether the module checks the dates is NOT tested.
 
 ## Examples
 
