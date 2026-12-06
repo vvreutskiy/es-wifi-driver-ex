@@ -70,15 +70,15 @@ Checked on the board (firmware C3.5.2.7):
 The module behavior comes from a board spike (firmware C3.5.2.7, a Mosquitto broker), done with temporary code. The host tests cover the driver code. The driver code is not checked on the board yet (see TODO).
 
 * `mqtt_connect` takes about 3 s. It uses plain TCP: there is no TLS. It waits until `run` has joined the network.
-* The module has one MQTT client. A second `mqtt_connect`, while an `EsWifiMqtt` exists, returns `OpenError`. After a drop, `mqtt_connect` waits until `run` has closed the old session.
+* The module has one MQTT client. A second `mqtt_connect`, while an `EsWifiMqtt` exists, returns `OpenError` at once after the adapter lock is free. After a drop, `mqtt_connect` waits until `run` has closed the old session.
 * A publish has QoS 1 and no retain. The subscribe QoS is 0. The driver sends the topic (`PM=0`) only when it changes.
 * `receive_into` asks the module once and takes about 0.13 s when there is no message. It returns one message for each call, in order, and no topic. An empty message is lost. A message of more than 1460 bytes is lost and returns `ReadError`: the next call works. Poll it with a `Timer`.
 * The module sends the keep-alive ping by itself. It does not reconnect.
 * A wrong password, a stopped broker or a closed port make the module stop answering. `mqtt_connect` then returns `Timeout` after 10 s, and the driver resets the module and joins the network again. That ends all sockets.
-* A broker restart hangs the module for all sockets until the next MQTT call. That call returns `Timeout` after 10 s, and the driver resets the module. Poll `receive_into`, so that the next call comes soon.
+* A broker restart hangs the module for all sockets until the next MQTT call. That call returns `Timeout` after 10 s, and the driver resets the module. Poll `receive_into`, so that the next call comes soon. Drop the session and call `mqtt_connect` again.
 * After a `Timeout`, the reset can come up to 60 s later for each socket call that waits for the module.
 * A message of more than about 9.6 KB makes the bus time out, and the driver resets the module. Anybody who can publish to a subscribed topic can do that. Set `message_size_limit` in the broker.
-* The module keeps the password in plain text, and the module command `PM` shows it. The driver never sends a bare `PM` and never logs the user name or the password. The driver does not clear its command string on the stack. A login on a plain TCP port sends the password in clear on the network.
+* The module keeps the password in plain text, and the module command `PM` shows it. The driver never sends a bare `PM` and never logs the user name or the password. The driver does not clear its command string on the stack. A login on a plain TCP port sends the password as plain text on the network.
 * A session that hangs and is then dropped holds the adapter for about 30 s: `run` tries the close 3 times with a 10 s limit each.
 * Not supported: TLS, will, retain, QoS 1 or 2 for the subscribe, the topic of a received message, a clean session that is off, and a reconnect by the module.
 

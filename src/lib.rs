@@ -354,6 +354,10 @@ where
                         // The module is in a bad state: a queued scan must wait for the reset.
                         if retries == 0 {
                             adapter.started = false;
+                            // The reset ends the session: `mqtt_connect` must not wait for it.
+                            if adapter.mqtt.is_some_and(|(slot, _)| slot == id) {
+                                adapter.mqtt = None;
+                            }
                         }
                     }
                     // Resetting adapter to get it out of the bad state.

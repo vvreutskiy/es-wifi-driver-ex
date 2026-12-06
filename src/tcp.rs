@@ -213,14 +213,15 @@ where
 
     pub(crate) async fn close(&mut self, handle: u8) -> Result<(), SocketError> {
         trace!("Closing connection for {}", handle);
-        if let Some((_, generation)) = self.mqtt.filter(|&(slot, _)| slot == handle) {
+        let mqtt_slot = self.mqtt.filter(|&(slot, _)| slot == handle);
+        if let Some((_, generation)) = mqtt_slot
+            && generation != self.generation
+        {
             self.mqtt = None;
-            if generation != self.generation {
-                // A reset ended the session. `P6=0` now could hit a new session on the same slot.
-                self.socket_pool.close(handle);
-                self.socket_pool.close(handle);
-                return Ok(());
-            }
+            // A reset ended the session. `P6=0` now could hit a new session on the same slot.
+            self.socket_pool.close(handle);
+            self.socket_pool.close(handle);
+            return Ok(());
         }
         self.udp_ports[handle as usize] = 0;
         self.socket_pool.close(handle);
@@ -234,6 +235,10 @@ where
         match parser::close_response(response) {
             Ok((_, CloseResponse::Ok)) => {
                 debug!("[{}] Connection closed", handle);
+                // Not before: after a failed close, `run` tries again, and a new session must wait.
+                if mqtt_slot.is_some() {
+                    self.mqtt = None;
+                }
                 self.socket_pool.close(handle);
                 Ok(())
             }

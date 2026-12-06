@@ -3065,3 +3065,62 @@ fn receive_into_resets_the_module_when_r0_does_not_answer() {
     assert!(matches!(result, Err(SocketError::SocketClosed)));
     assert_eq!(wifi_sent(&wifi).len(), writes);
 }
+
+#[test]
+fn a_failed_close_keeps_the_mqtt_slot_and_the_connect_waits() {
+    let wifi = joined_wifi(&[]);
+    drop(mqtt_session(&wifi));
+    feed(&wifi, &[OK, ERROR]);
+
+    let result = block_on(block_on(wifi.adapter.lock()).close(0));
+
+    assert!(matches!(result, Err(SocketError::CloseError)));
+    assert_eq!(block_on(wifi.adapter.lock()).mqtt, Some((0, 0)));
+    assert!(within(300, wifi.mqtt_connect(broker(), &mqtt_config())).is_none());
+}
+
+#[test]
+fn mqtt_connect_resets_the_module_when_an_early_command_does_not_answer() {
+    let wifi = joined_wifi(&[OK; 3]);
+    block_on(wifi.adapter.lock()).started = true;
+
+    let result = within(1000, wifi.mqtt_connect(broker(), &mqtt_config()));
+
+    assert!(matches!(result, Some(Err(SocketError::Timeout))));
+    let writes = wifi_sent(&wifi);
+    assert_eq!(writes.len(), 4);
+    assert!(!writes.iter().any(|w| w.starts_with("P6=")));
+    assert!(matches!(wifi.control.try_receive(), Ok(Control::Rejoin)));
+}
+
+#[test]
+fn mqtt_connect_returns_open_error_when_all_slots_are_in_use() {
+    let wifi = joined_wifi(&[]);
+    for _ in 0..4 {
+        block_on(wifi.adapter.lock()).socket_pool.try_open();
+    }
+
+    let result = within(300, wifi.mqtt_connect(broker(), &mqtt_config()));
+
+    assert!(matches!(result, Some(Err(SocketError::OpenError))));
+    assert!(wifi_sent(&wifi).is_empty());
+    assert!(!wifi.mqtt_owned.get());
+}
+
+#[test]
+fn a_session_from_before_a_reset_is_closed_without_a_command_and_a_new_one_works() {
+    let wifi = joined_wifi(&[]);
+    let session = mqtt_session(&wifi);
+    feed(&wifi, &[OK]);
+    block_on(block_on(wifi.adapter.lock()).start()).unwrap();
+    block_on(wifi.adapter.lock()).joined = true;
+    drop(session);
+    let writes = wifi_sent(&wifi).len();
+
+    block_on(block_on(wifi.adapter.lock()).close(0)).unwrap();
+
+    assert_eq!(wifi_sent(&wifi).len(), writes);
+    feed(&wifi, &mqtt_replies());
+    let result = within(1000, wifi.mqtt_connect(broker(), &mqtt_config()));
+    assert!(matches!(result, Some(Ok(_))));
+}

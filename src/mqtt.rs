@@ -4,7 +4,6 @@ use crate::parser;
 use crate::transport::DriverState;
 use crate::{Control, EsWifi};
 use core::net::SocketAddrV4;
-use embassy_sync::channel::DynamicSender;
 use embassy_time::{Duration, Timer, with_timeout};
 use futures_intrusive::sync::LocalMutexGuard;
 use heapless::String;
@@ -202,7 +201,8 @@ where
 {
     /// Connect to an MQTT broker (plain TCP, no TLS) and subscribe to `config.subscribe`. The
     /// module has one MQTT client: a second call, while an [`EsWifiMqtt`] exists, returns
-    /// `OpenError` at once. After a drop, the call waits until `run` has closed the old session.
+    /// `OpenError` at once after the adapter lock is free. All 4 sockets in use also return `OpenError`: the
+    /// call does not wait for a slot, unlike TCP `connect`. After a drop, the call waits until `run` has closed the old session.
     /// The call also waits until `run` has joined the network.
     ///
     /// A bad address (`0.0.0.0`, `255.255.255.255`, port 0) or a bad `config` returns
@@ -213,6 +213,8 @@ where
     ///
     /// The adapter is locked during the connect (up to 10 s). Do not drop the future (for
     /// example with `with_timeout`): the reply stays in the module and corrupts the next command.
+    /// A dropped future also loses the socket slot for good, and can leave a live session in the
+    /// module.
     pub async fn mqtt_connect(
         &self,
         broker: SocketAddrV4,
@@ -267,16 +269,16 @@ where
             }
             return Err(e);
         }
+        let session = EsWifiMqtt {
+            handle,
+            generation,
+            topic: String::try_from(IDLE_TOPIC).unwrap_or_default(),
+            wifi: self,
+        };
         adapter.socket_pool.set_connected(handle);
         adapter.mqtt = Some((handle, generation));
         self.mqtt_owned.set(true);
-        Ok(EsWifiMqtt {
-            handle,
-            generation,
-            topic: String::try_from(IDLE_TOPIC).map_err(|_| SocketError::OpenError)?,
-            wifi: self,
-            control: self.control.sender().into(),
-        })
+        Ok(session)
     }
 }
 
@@ -301,7 +303,6 @@ where
     /// The topic that `PM=0` set last.
     topic: String<64>,
     wifi: &'a EsWifi<B>,
-    control: DynamicSender<'a, Control>,
 }
 
 impl<'a, B> EsWifiMqtt<'a, B>
@@ -372,6 +373,6 @@ where
 {
     fn drop(&mut self) {
         self.wifi.mqtt_owned.set(false);
-        let _ = self.control.try_send(Control::Close(self.handle));
+        let _ = self.wifi.control.try_send(Control::Close(self.handle));
     }
 }
