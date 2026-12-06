@@ -41,7 +41,7 @@ pub(crate) struct DriverState<B: Bus> {
     pub(crate) join_retries: u8,
     /// Send `CC=2` at the next join.
     pub(crate) auto_connect: bool,
-    /// The last join failed and `run` has not joined since, or `disconnect` has not been called.
+    /// The last join failed, and no join or `disconnect` came after it.
     pub(crate) join_failed: bool,
 }
 

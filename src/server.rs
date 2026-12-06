@@ -46,7 +46,13 @@ where
     pub(crate) async fn stop_server(&mut self, handle: u8) {
         self.udp_ports[handle as usize] = 0;
         let err = SocketError::CloseError;
+        // A reset ended the server in the module: send nothing to the dead slot.
+        let stale = self.stale & (1 << handle) != 0;
+        self.stale &= !(1 << handle);
         let stopped = async {
+            if stale {
+                return Ok(());
+            }
             self.at_ok(command!(8, "P0={}", handle), err).await?;
             self.at_ok(command!(8, "P5=0"), err).await
         }

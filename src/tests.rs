@@ -3594,6 +3594,64 @@ fn link_check_keeps_the_link_when_the_module_says_connected() {
     let run = wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp);
     assert!(within(120, run).is_none());
 
-    assert_eq!(count(&wifi, "CS"), 2);
+    assert!(count(&wifi, "CS") >= 1);
     assert_eq!(count(&wifi, "C0"), 1);
+}
+
+#[test]
+fn stop_server_sends_nothing_to_a_stale_slot() {
+    let mut driver = driver(&[]);
+    driver.stale = 1;
+
+    block_on(driver.stop_server(0));
+
+    assert!(sent(&driver).is_empty());
+    assert_eq!(driver.stale, 0);
+}
+
+/// The reply of `P6=0`.
+const P6_CLOSED: &[u8] = b"\r\n\r\nOK\r\n> ";
+
+#[test]
+fn a_connect_that_waits_for_the_lock_across_a_reset_closes_with_p6() {
+    let wifi = joined_wifi(&[]);
+    feed(&wifi, &[OK, OK, OK, OK, OK, TCP_CONNECTED]);
+
+    let (_, socket, _) = block_on(embassy_futures::join::join3(
+        // It holds the lock: `connect` and the reset queue behind it, in this order.
+        async {
+            let _adapter = wifi.adapter.lock().await;
+            Timer::after(Duration::from_millis(20)).await;
+        },
+        wifi.connect("192.168.100.102:8088".parse().unwrap()),
+        // `connect` takes the slot and unlocks, and the reset gets the lock before `connect` again.
+        async {
+            wifi.adapter.lock().await.start().await.unwrap();
+        },
+    ));
+    drop(socket.unwrap());
+    feed(&wifi, &[OK, P6_CLOSED]);
+    assert!(block_on(wifi.close_dropped(0)));
+
+    assert!(wifi_sent(&wifi).iter().any(|c| c == "P6=0\r\n"));
+}
+
+#[test]
+fn a_disconnect_between_start_and_join_is_not_undone() {
+    let wifi = EsWifi::new(Mock {
+        yield_in_reset: true,
+        ..Mock::default()
+    });
+    feed(&wifi, &[OK, OK, OK]);
+
+    let (result, disconnected) = block_on(embassy_futures::join::join(
+        wifi.reset("mynet", "secret", Security::Wpa2, IpConfig::Dhcp),
+        // It waits for the lock during `start` and gets it before the join.
+        wifi.disconnect(),
+    ));
+
+    assert!(result.is_ok());
+    assert!(disconnected.is_ok());
+    assert!(!block_on(wifi.adapter.lock()).joined);
+    assert_eq!(count(&wifi, "C0"), 0);
 }

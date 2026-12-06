@@ -65,6 +65,8 @@ where
         verify: bool,
     ) -> Result<(), SocketError> {
         let err = SocketError::ConnectError;
+        // A reset between `socket` and this lock marked the slot stale: it is ours again.
+        self.stale &= !(1 << handle);
         self.at_ok(command!(8, "P0={}", handle), err).await?;
         if verify {
             self.at_ok(command!(8, "PF=0,3"), err).await?;

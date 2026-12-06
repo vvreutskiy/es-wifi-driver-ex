@@ -162,14 +162,17 @@ where
         security: Security,
         ip_config: IpConfig,
     ) -> Result<(), Error<B::Error>> {
-        self.adapter
-            .lock()
-            .await
-            .start()
-            .await
-            .map_err(Error::Bus)?;
+        let generation = {
+            let mut adapter = self.adapter.lock().await;
+            adapter.start().await.map_err(Error::Bus)?;
+            adapter.generation
+        };
         // Two locks, not one: a scan that waits during `start` runs before the join.
         let mut adapter = self.adapter.lock().await;
+        // `disconnect` came between the locks: the user left on purpose, so do not join.
+        if adapter.generation != generation {
+            return Ok(());
+        }
         adapter.join_retries = self.join_retries.get();
         adapter.auto_connect = self.auto_connect.get();
         debug!("Joining Wi-Fi network...");

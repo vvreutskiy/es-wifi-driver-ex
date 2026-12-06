@@ -19,6 +19,8 @@ where
     ) -> Result<(), SocketError> {
         let err = SocketError::ConnectError;
         let mut response = [0u8; 1024];
+        // A reset between `socket` and this lock marked the slot stale: it is ours again.
+        self.stale &= !(1 << handle);
 
         async {
             self.at(command!(8, "P0={}", handle), &mut response, err)
