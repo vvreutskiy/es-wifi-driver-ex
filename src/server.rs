@@ -86,13 +86,14 @@ where
     /// connects, but it waits until the first client is gone.
     ///
     /// Waits until `run` has joined the network. Wrap the call in `with_timeout` to limit that wait.
+    /// Returns `OpenError` when the 4 socket slots are in use.
     pub async fn listen(&self, port: u16) -> Result<EsWifiListener<'_, B>, SocketError> {
         let (handle, generation) = loop {
             {
                 let mut adapter = self.adapter.lock().await;
                 if adapter.joined {
                     self.stop_servers(&mut adapter).await;
-                    let handle = adapter.socket().await?;
+                    let handle = adapter.socket()?;
                     if let Err(e) = adapter.listen(handle, port).await {
                         // Open -> HalfClosed -> Closed
                         adapter.socket_pool.close(handle);
@@ -185,6 +186,6 @@ where
         self.adapter
             .stop_pending
             .set(self.adapter.stop_pending.get() | 1 << self.handle);
-        let _ = self.control.try_send(Control::StopServer);
+        let _ = self.control.try_send(Control::Sweep);
     }
 }

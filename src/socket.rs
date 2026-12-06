@@ -154,7 +154,9 @@ where
     fn drop(&mut self) {
         // The listener owns the socket of an accepted client.
         if !self.server {
-            let _ = self.control.try_send(Control::Close(self.handle));
+            let pending = &self.adapter.close_pending;
+            pending.set(pending.get() | 1 << self.handle);
+            let _ = self.control.try_send(Control::Sweep);
         }
     }
 }

@@ -17,7 +17,6 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 ### Other issues
 - The join reply parser (`take_until(",")` in src/parser.rs) fails on an SSID with a comma. This is a guess: not checked.
 - The `C2` command string (the password) in `join` is on the stack and is not cleared.
-- With the 4 slots in use, TCP `connect` and `listen` wait for a slot for ever and keep the adapter lock (`SocketPool` never wakes the waiters, and `socket()` is awaited under the lock). Use `try_open` and return `OpenError`, as UDP does.
 - A panic ends in a HardFault in `__aeabi_memclr8` after the panic message. Not investigated.
 - The Wi-Fi join often failed 2 or 3 times before it worked. Each retry takes about 13 s. The read path fixes of 2026-12-06 (stuffing, ready pin wait) may have removed this: the last 4 board runs joined at the first try. Count the join failures over about 10 starts before you close this item.
 - UDP `receive_into` has no timeout and its future must not be dropped. Add a receive with a timeout that ends between two `R0` commands.
@@ -34,7 +33,6 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 - A stalled write locks the adapter for up to the write timeout (30 s at most): other sockets, DNS and the close in `run` wait.
 - MQTT: the `PM=4` command string (the password) is on the stack and is not cleared, like the `C2` string.
 - MQTT: a dropped session that hangs holds the adapter for about 30 s (3 closes of 10 s each, then a reset).
-- MQTT: a `Control::Close` that is lost because the channel is full leaves the driver with an old session, and `mqtt_connect` then waits for ever. `Drop` uses `try_send`.
 - `Pins::read_prompt` (src/bus.rs) has no timeout and no yield: a module that stuffs after a reset holds the executor.
 - `stop_server` has a 10 s limit (src/server.rs). With the yield it can now drop a stuffing read, and no reset follows.
 - MQTT: an empty message is lost (`R0` gives the same reply as for no message).
@@ -68,7 +66,6 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 - `P6=0` for a UDP client dropped after `disconnect()` or a reset: if the module replies ERROR, `run` retries 3 times, then resets and rejoins.
 - Two bound UDP sockets at the same time.
 - UDP example, not checked: the loop that binds again after a failed bind or receive (does it leak a slot or give `OpenError`?), and that the 128 bytes sent back for a 1000-byte datagram equal the first 128 bytes of it (the board run checked only the length).
-- UDP: a `Control::Close` that is lost because the channel is full leaks the slot of a connected socket. `Drop` uses `try_send`.
 - Not checked: the `D0` time when no DNS server answers, and a 64-character host name.
 - `CS`, `CR` and `CD` work on the board (checked 2026-12-05): connected gives `true` and an RSSI of -62 dB, `CD` gives `Ok`, then `false` and `None`, and `rejoin` joins again.
 - Not checked: `system_settings` (`Z?`) on the board while joined. Log it in the client example and compare it with the capture (the capture was made when the module was not joined).

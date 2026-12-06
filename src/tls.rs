@@ -170,6 +170,8 @@ where
     /// call returns `Timeout`, and the driver resets the module and joins the network again.
     /// That ends every socket, and the open ones return errors: drop them.
     ///
+    /// Returns `OpenError` when the 4 socket slots are in use.
+    ///
     /// The adapter is locked during the handshake (up to 10 s). Do not drop the future (for
     /// example with `with_timeout`): the reply stays in the module and corrupts the next command,
     /// and the socket slot is lost for good (it stays open, with no socket object to close it).

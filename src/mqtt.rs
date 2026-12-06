@@ -262,11 +262,7 @@ where
         broker: SocketAddrV4,
         config: &MqttConfig<'_>,
     ) -> Result<EsWifiMqtt<'_, B>, SocketError> {
-        // Not `socket()`: it waits for ever, with the lock held.
-        let handle = adapter
-            .socket_pool
-            .try_open()
-            .ok_or(SocketError::OpenError)?;
+        let handle = adapter.socket()?;
         let generation = adapter.generation;
         let result = with_timeout(MQTT_TIMEOUT, adapter.mqtt_setup(handle, broker, config))
             .await
@@ -386,6 +382,8 @@ where
 {
     fn drop(&mut self) {
         self.wifi.mqtt_owned.set(false);
-        let _ = self.wifi.control.try_send(Control::Close(self.handle));
+        let pending = &self.wifi.close_pending;
+        pending.set(pending.get() | 1 << self.handle);
+        let _ = self.wifi.control.try_send(Control::Sweep);
     }
 }

@@ -43,7 +43,7 @@ where
         if self.udp_ports.contains(&remote.port()) {
             return Err(SocketError::ConnectError);
         }
-        let handle = self.socket_pool.try_open().ok_or(SocketError::OpenError)?;
+        let handle = self.socket()?;
         match self.udp_client_setup(handle, remote).await {
             Ok(()) => {
                 self.udp_ports[handle as usize] = remote.port();
@@ -85,7 +85,7 @@ where
         if self.udp_ports.contains(&port) {
             return Err(SocketError::ListenError);
         }
-        let handle = self.socket_pool.try_open().ok_or(SocketError::OpenError)?;
+        let handle = self.socket()?;
         match self.udp_server_setup(handle, port).await {
             Ok(()) => {
                 self.udp_ports[handle as usize] = port;
@@ -329,7 +329,9 @@ where
     B: Bus + 'a,
 {
     fn drop(&mut self) {
-        let _ = self.control.try_send(Control::Close(self.handle));
+        let pending = &self.adapter.close_pending;
+        pending.set(pending.get() | 1 << self.handle);
+        let _ = self.control.try_send(Control::Sweep);
     }
 }
 
@@ -403,6 +405,6 @@ where
         self.adapter
             .stop_pending
             .set(self.adapter.stop_pending.get() | 1 << self.handle);
-        let _ = self.control.try_send(Control::StopServer);
+        let _ = self.control.try_send(Control::Sweep);
     }
 }

@@ -4,7 +4,8 @@ use core::fmt::Debug;
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum SocketError {
-    /// Error opening socket, or an MQTT session is already open
+    /// All 4 socket slots are in use, or an MQTT session is already open. A dropped socket
+    /// frees its slot when `run` has closed it.
     OpenError,
     /// Error connecting with socket
     ConnectError,

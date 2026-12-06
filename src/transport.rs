@@ -110,12 +110,8 @@ impl<B: Bus> DriverState<B> {
         Ok(&response[0..len])
     }
 
-    pub(crate) async fn socket(&mut self) -> Result<u8, SocketError> {
-        let h = self
-            .socket_pool
-            .open()
-            .await
-            .map_err(|_| SocketError::OpenError)?;
+    pub(crate) fn socket(&mut self) -> Result<u8, SocketError> {
+        let h = self.socket_pool.try_open().ok_or(SocketError::OpenError)?;
         trace!("Opened socket {}", h);
         Ok(h)
     }

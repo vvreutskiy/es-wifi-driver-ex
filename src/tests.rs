@@ -221,7 +221,7 @@ fn reset_joins_with_the_security_type() {
 fn connect_sends_the_socket_settings() {
     let connected = b"\r\n[TCP  RC] Connecting to 192.168.100.102:8088\r\nOK\r\n> ";
     let mut driver = driver(&[OK, OK, OK, OK, connected]);
-    let handle = block_on(driver.socket()).unwrap();
+    let handle = driver.socket().unwrap();
 
     block_on(driver.connect(handle, "192.168.100.102:8088".parse().unwrap())).unwrap();
 
@@ -241,7 +241,7 @@ fn connect_sends_the_socket_settings() {
 #[test]
 fn connect_fails_on_an_error_reply() {
     let mut driver = driver(&[OK, OK, OK, OK, ERROR]);
-    let handle = block_on(driver.socket()).unwrap();
+    let handle = driver.socket().unwrap();
 
     let result = block_on(driver.connect(handle, "192.168.100.102:8088".parse().unwrap()));
 
@@ -896,7 +896,8 @@ fn udp_connect_refuses_a_second_socket_with_the_same_remote_port() {
     // When the close has run, the port is free again. A local port that is equal to the
     // remote port is good.
     drop(first);
-    assert!(matches!(wifi.control.try_receive(), Ok(Control::Close(0))));
+    assert!(matches!(wifi.control.try_receive(), Ok(Control::Sweep)));
+    assert_eq!(wifi.close_pending.get(), 1);
     feed(&wifi, &[OK, CLOSED]);
     block_on(block_on(wifi.adapter.lock()).close(0)).unwrap();
     feed(&wifi, &[OK, OK, OK, OK, UDP_OPENED, OK]);
@@ -1317,7 +1318,8 @@ fn udp_drop_frees_the_slot_the_right_way() {
 
     drop(client);
 
-    assert!(matches!(wifi.control.try_receive(), Ok(Control::Close(0))));
+    assert!(matches!(wifi.control.try_receive(), Ok(Control::Sweep)));
+    assert_eq!(wifi.close_pending.get(), 1);
     let wifi = joined_wifi(&[]);
     let server = udp_server(&wifi);
 
@@ -1327,7 +1329,7 @@ fn udp_drop_frees_the_slot_the_right_way() {
     assert_eq!(wifi.stop_pending.get(), 1);
     assert!(matches!(
         wifi.control.try_receive(),
-        Ok(Control::StopServer)
+        Ok(Control::Sweep)
     ));
 }
 
@@ -1632,7 +1634,8 @@ fn tls_socket_writes_like_tcp_and_closes_on_drop() {
     assert_eq!(block_on(socket.write(b"hello")).unwrap(), 5);
 
     drop(socket);
-    assert!(matches!(wifi.control.try_receive(), Ok(Control::Close(0))));
+    assert!(matches!(wifi.control.try_receive(), Ok(Control::Sweep)));
+    assert_eq!(wifi.close_pending.get(), 1);
 }
 
 #[test]
@@ -2000,7 +2003,7 @@ fn write_stops_when_the_module_rejects_py() {
 fn connect_sets_the_default_py_before_p6() {
     let mut driver = driver(&[OK, OK, OK, OK, OK, TCP_CONNECTED]);
     driver.py = 250;
-    let handle = block_on(driver.socket()).unwrap();
+    let handle = driver.socket().unwrap();
 
     block_on(driver.connect(handle, "192.168.100.102:8088".parse().unwrap())).unwrap();
 
@@ -2014,7 +2017,7 @@ fn connect_sets_the_default_py_before_p6() {
 fn connect_fails_when_the_module_rejects_py() {
     let mut driver = driver(&[OK, OK, OK, OK, ERROR]);
     driver.py = 250;
-    let handle = block_on(driver.socket()).unwrap();
+    let handle = driver.socket().unwrap();
 
     let result = block_on(driver.connect(handle, "192.168.100.102:8088".parse().unwrap()));
 
@@ -2732,7 +2735,8 @@ fn second_mqtt_connect_returns_open_error() {
     assert_eq!(wifi_sent(&wifi).len(), 15);
     drop(session);
     assert!(!wifi.mqtt_owned.get());
-    assert!(matches!(wifi.control.try_receive(), Ok(Control::Close(0))));
+    assert!(matches!(wifi.control.try_receive(), Ok(Control::Sweep)));
+    assert_eq!(wifi.close_pending.get(), 1);
 }
 
 #[test]
@@ -3140,4 +3144,114 @@ fn a_session_from_before_a_reset_is_closed_without_a_command_and_a_new_one_works
     feed(&wifi, &mqtt_replies());
     let result = within(1000, wifi.mqtt_connect(broker(), &mqtt_config()));
     assert!(matches!(result, Some(Ok(_))));
+}
+
+#[test]
+fn a_close_retry_does_not_hit_a_new_owner() {
+    let wifi = joined_wifi(&[]);
+    drop(udp_client(&wifi));
+    // The join, the failed close, the close that works, then the connect of a new owner.
+    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED, OK, ERROR, OK, CLOSED]);
+    feed(&wifi, &[OK, OK, OK, OK, UDP_OPENED, OK]);
+    let stack = &wifi;
+
+    let result = within(
+        3000,
+        select(
+            wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp),
+            UdpStack::connect(&stack, ECHO.parse().unwrap()),
+        ),
+    );
+
+    assert!(matches!(result, Some(Either::Second(Ok(_)))));
+    let sent = wifi_sent(&wifi);
+    let closes: Vec<_> = sent.iter().enumerate().filter(|(_, c)| *c == "P6=0\x0D\x0A").collect();
+    let connect = sent.iter().rposition(|c| c.starts_with("P1=1")).unwrap();
+    assert_eq!(closes.len(), 2);
+    assert!(closes[1].0 < connect);
+}
+
+#[test]
+fn a_drop_with_a_full_channel_is_closed_by_run() {
+    let wifi = joined_wifi(&[]);
+    let client = udp_client(&wifi);
+    for _ in 0..4 {
+        assert!(wifi.control.try_send(Control::Sweep).is_ok());
+    }
+    assert!(wifi.control.try_send(Control::Sweep).is_err());
+
+    drop(client);
+
+    assert_eq!(wifi.close_pending.get(), 1);
+    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED, OK, CLOSED]);
+    let run = wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp);
+    assert!(within(500, run).is_none());
+    assert_eq!(wifi.close_pending.get(), 0);
+    assert!(wifi_sent(&wifi).iter().any(|c| c == "P6=0\x0D\x0A"));
+    assert_eq!(block_on(wifi.adapter.lock()).socket_pool.try_open(), Some(0));
+}
+
+#[test]
+fn mqtt_connect_after_a_lost_close_works() {
+    let wifi = joined_wifi(&[]);
+    let session = mqtt_session(&wifi);
+    for _ in 0..4 {
+        assert!(wifi.control.try_send(Control::Sweep).is_ok());
+    }
+
+    drop(session);
+
+    assert_eq!(wifi.close_pending.get(), 1);
+    assert_eq!(block_on(wifi.adapter.lock()).mqtt, Some((0, 0)));
+    // The join raises the generation, so the stale close sends nothing.
+    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED]);
+    feed(&wifi, &mqtt_replies());
+    let result = within(
+        3000,
+        select(
+            wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp),
+            wifi.mqtt_connect(broker(), &mqtt_config()),
+        ),
+    );
+
+    assert!(matches!(result, Some(Either::Second(Ok(_)))));
+}
+
+#[test]
+fn connect_returns_open_error_when_all_slots_are_in_use() {
+    let wifi = joined_wifi(&[]);
+    for _ in 0..4 {
+        block_on(wifi.adapter.lock()).socket_pool.try_open();
+    }
+
+    let result = within(300, wifi.connect("192.168.100.102:8088".parse().unwrap()));
+
+    assert!(matches!(result, Some(Err(SocketError::OpenError))));
+    assert!(wifi_sent(&wifi).is_empty());
+}
+
+#[test]
+fn tls_connect_returns_open_error_when_all_slots_are_in_use() {
+    let wifi = joined_wifi(&[]);
+    for _ in 0..4 {
+        block_on(wifi.adapter.lock()).socket_pool.try_open();
+    }
+
+    let result = within(300, wifi.tls_connect(TLS_PEER.parse().unwrap()));
+
+    assert!(matches!(result, Some(Err(SocketError::OpenError))));
+    assert!(wifi_sent(&wifi).is_empty());
+}
+
+#[test]
+fn listen_returns_open_error_when_all_slots_are_in_use() {
+    let wifi = joined_wifi(&[]);
+    for _ in 0..4 {
+        block_on(wifi.adapter.lock()).socket_pool.try_open();
+    }
+
+    let result = within(300, wifi.listen(8080));
+
+    assert!(matches!(result, Some(Err(SocketError::OpenError))));
+    assert!(wifi_sent(&wifi).is_empty());
 }

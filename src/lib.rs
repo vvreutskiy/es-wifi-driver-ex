@@ -55,9 +55,12 @@ where
     B: Bus,
 {
     pub(crate) adapter: LocalMutex<DriverState<B>>,
+    /// Only `run` receives from it: a wake is lost when it is full, and the pending bits cover that.
     pub(crate) control: Channel<DriverMutex, Control, 4>,
     /// Bit n is set when the server on socket n has been dropped and not yet stopped.
     pub(crate) stop_pending: Cell<u8>,
+    /// Bit n is set when the client on socket n has been dropped and not yet closed.
+    pub(crate) close_pending: Cell<u8>,
     /// The `PY` value, in ms, that new sockets start with.
     pub(crate) write_timeout_ms: Cell<u16>,
     /// An `EsWifiMqtt` exists. The module has one MQTT client.
@@ -75,6 +78,7 @@ where
             adapter: LocalMutex::new(state, true),
             control: Channel::new(),
             stop_pending: Cell::new(0),
+            close_pending: Cell::new(0),
             write_timeout_ms: Cell::new(transport::PY_DEFAULT_MS),
             mqtt_owned: Cell::new(false),
         }
@@ -103,7 +107,7 @@ where
             {
                 let mut adapter = self.adapter.lock().await;
                 if adapter.joined {
-                    return adapter.socket().await;
+                    return adapter.socket();
                 }
             }
             Timer::after(Duration::from_millis(100)).await;
@@ -312,6 +316,8 @@ where
     /// module reset). An invalid [`StaticIp`] gives `Join(InvalidIpConfig)`, and the driver
     /// sends nothing to the module. The module is then not reset: `scan`, `mac` and
     /// `network_info` wait.
+    ///
+    /// Do not drop the future: a drop in the middle of a close leaks the socket slot.
     pub async fn run(
         &self,
         ssid: &str,
@@ -328,48 +334,61 @@ where
         }
         self.reset(ssid, psk, security, ip_config).await?;
         loop {
-            match self.control.receive().await {
-                Control::Rejoin => self.reset(ssid, psk, security, ip_config).await?,
-                Control::StopServer => {
-                    let mut adapter = self.adapter.lock().await;
-                    self.stop_servers(&mut adapter).await;
+            // A wake is lost when the channel is full, but the bits stay. Every wake sweeps them all.
+            if self.stop_pending.get() != 0 {
+                let mut adapter = self.adapter.lock().await;
+                self.stop_servers(&mut adapter).await;
+            }
+            for id in 0..4u8 {
+                if self.close_pending.get() & (1 << id) == 0 {
+                    continue;
                 }
-                Control::Close(id) => {
-                    let mut retries = 3;
-                    while retries > 0 {
-                        let mut adapter = self.adapter.lock().await;
-                        match with_timeout(Duration::from_secs(10), adapter.close(id)).await {
-                            Ok(r) => {
-                                if let Err(e) = r {
-                                    warn!("Error closing connection {}: {:?}", id, e);
-                                    Timer::after(Duration::from_millis(50)).await;
-                                    retries -= 1;
-                                } else {
-                                    break;
-                                }
-                            }
-                            Err(_) => {
-                                warn!("Timed out closing connection");
-                                Timer::after(Duration::from_millis(50)).await;
-                                retries -= 1;
-                            }
-                        }
-                        // The module is in a bad state: a queued scan must wait for the reset.
-                        if retries == 0 {
-                            adapter.started = false;
-                            // The reset ends the session: `mqtt_connect` must not wait for it.
-                            if adapter.mqtt.is_some_and(|(slot, _)| slot == id) {
-                                adapter.mqtt = None;
-                            }
-                        }
-                    }
+                // Clear first: when the close frees the slot, a new owner can set the bit again.
+                self.close_pending.set(self.close_pending.get() & !(1 << id));
+                if !self.close_dropped(id).await {
                     // Resetting adapter to get it out of the bad state.
-                    if retries == 0 {
-                        self.reset(ssid, psk, security, ip_config).await?;
+                    self.reset(ssid, psk, security, ip_config).await?;
+                }
+            }
+            if let Control::Rejoin = self.control.receive().await {
+                self.reset(ssid, psk, security, ip_config).await?;
+            }
+        }
+    }
+
+    /// Close the dropped client on socket `id`, with 3 tries. Returns `false` when all failed.
+    async fn close_dropped(&self, id: u8) -> bool {
+        let mut retries = 3;
+        // One lock for all tries: a new owner must not get the freed slot between two tries.
+        let mut adapter = self.adapter.lock().await;
+        while retries > 0 {
+            match with_timeout(Duration::from_secs(10), adapter.close(id)).await {
+                Ok(r) => {
+                    if let Err(e) = r {
+                        warn!("Error closing connection {}: {:?}", id, e);
+                        Timer::after(Duration::from_millis(50)).await;
+                        retries -= 1;
+                    } else {
+                        break;
                     }
+                }
+                Err(_) => {
+                    warn!("Timed out closing connection");
+                    Timer::after(Duration::from_millis(50)).await;
+                    retries -= 1;
                 }
             }
         }
+        // The module is in a bad state: queued calls must wait for the reset.
+        if retries == 0 {
+            adapter.joined = false;
+            adapter.started = false;
+            // The reset ends the session: `mqtt_connect` must not wait for it.
+            if adapter.mqtt.is_some_and(|(slot, _)| slot == id) {
+                adapter.mqtt = None;
+            }
+        }
+        retries > 0
     }
 }
 
@@ -504,7 +523,6 @@ pub struct StaticIp {
 }
 
 pub(crate) enum Control {
-    Close(u8),
-    StopServer,
+    Sweep,
     Rejoin,
 }
