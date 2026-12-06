@@ -46,7 +46,9 @@ Checked on the board (firmware C3.5.2.7):
 * A module reset sets the module back to DHCP and clears the static addresses. The driver sends `ip_config` at each join: at the start, after `rejoin`, and after a reset in `run`. `C4` is always sent, because a rejected `C4` value turns DHCP off without an error.
 * An address of 0.0.0.0 or 255.255.255.255 in `StaticIp` gives `Join(InvalidIpConfig)`. `run` sends nothing to the module. The module joins with `C4=0` and no `C6` and gives no error, but the address is 255.255.255.255. The module can also reject a value: `run` then returns `Join(InvalidIpConfig)`.
 * `mac` and `network_info` work as soon as `run` has reset the module, also before the join. Before the first join, `network_info` shows 255.255.255.255 for all addresses and `joined` is `false`.
-* With DHCP, `network_info` shows the addresses and both DNS servers from the DHCP server. A static IP of 192.168.100.250 with the gateway as DNS joined, resolved a name, and answered pings. `mac` gave the same address as the ARP table of the peer.
+* With DHCP, `network_info` shows the addresses and both DNS servers from the DHCP server. A static IP of 192.168.100.250 with the gateway as DNS joined, did a TCP echo, and answered pings. The DNS lookup with the static IP failed in 2 of 4 runs (`DnsError` after 10 s); the cause is not known. `mac` gave the same address as the ARP table of the peer.
+* After `disconnect`, `network_info` shows 0.0.0.0 for the address, mask and gateway, and `joined` is `false`. After `rejoin`, the static address is back.
+* The module keeps its static address while the MCU is halted. Make sure that no other device uses the address.
 * The reply of `C?` holds the Wi-Fi password in plain text, and it crosses the SPI bus. The driver drops it, never logs it, and clears its reply buffer (best effort). The driver logs only the two letters of a failed command.
 * Not checked on the board: `CA` with a second DNS server (the example sends none), `network_info` before the join through the public API (the spike and the host tests cover it), and the log of a bus error.
 
