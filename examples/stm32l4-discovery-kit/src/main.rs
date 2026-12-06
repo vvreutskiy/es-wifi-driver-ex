@@ -14,7 +14,7 @@ use defmt::{info, warn};
 use embassy_time::{Duration, Timer};
 use core::net::SocketAddr;
 use embedded_io_async::{Read, Write};
-use embedded_nal_async::{AddrType, Dns, TcpConnect};
+use embedded_nal_async::{AddrType, ConnectedUdp, Dns, TcpConnect, UdpStack, UnconnectedUdp};
 use es_wifi_driver::*;
 use static_cell::StaticCell;
 
@@ -23,6 +23,11 @@ use panic_probe as _;
 
 // The text to send, from the MESSAGE variable in .env.
 const MESSAGE: &[u8] = env!("MESSAGE").as_bytes();
+
+// The port of the UDP echo server on TARGET_HOST. Without it, the UDP check does not run.
+const UDP_PORT: Option<&str> = option_env!("UDP_PORT");
+// The board listens on this UDP port, and sends back each datagram that it gets.
+const UDP_BIND_PORT: u16 = 8091;
 
 bind_interrupts!(struct Irqs {
     DMA2_CHANNEL1 => dma::InterruptHandler<DMA2_CH1>;
@@ -91,6 +96,13 @@ async fn main(spawner: embassy_executor::Spawner) {
         env!("TARGET_PORT").parse().unwrap(),
     );
 
+    if let Some(port) = UDP_PORT {
+        let target = SocketAddr::new(target.ip(), port.parse().unwrap());
+        // `network` is a `&'static mut`, and `UdpStack` is for `&EsWifi`: the task takes a
+        // `&'static WifiAdapter`, and the UDP calls are in functions with that type.
+        spawner.spawn(udp_task(network, target).unwrap());
+    }
+
     loop {
         // An error is not fatal: the driver can join the network again. Try again.
         if let Err(e) = exchange(network, target).await {
@@ -118,6 +130,62 @@ async fn exchange(network: &WifiAdapter, target: SocketAddr) -> Result<(), Socke
         warn!("The echo differs from the message");
     }
     Ok(())
+}
+
+/// A UDP check. `UdpStack::connect(&network, ..)` is UDP: `network.connect(..)` is TCP.
+/// Three echoes with the echo server, then the board waits for datagrams and sends them back.
+#[embassy_executor::task]
+async fn udp_task(network: &'static WifiAdapter, target: SocketAddr) {
+    for _ in 0..3 {
+        if let Err(e) = udp_echo(network, target).await {
+            warn!("UDP echo failed: {:?}", e);
+        }
+        Timer::after(Duration::from_secs(1)).await;
+    }
+    loop {
+        if let Err(e) = udp_serve(network).await {
+            warn!("UDP server failed: {:?}", e);
+        }
+        Timer::after(Duration::from_secs(5)).await;
+    }
+}
+
+/// Send the message from a connected socket and read the echo. This waits for ever when the
+/// echo is lost: do not drop the future, because that can cut a command to the module.
+async fn udp_echo(network: &'static WifiAdapter, target: SocketAddr) -> Result<(), SocketError> {
+    let (local, mut socket) = UdpStack::connect(&network, target).await?;
+    socket.send(MESSAGE).await?;
+    let mut rx = [0; 128];
+    let len = socket.receive_into(&mut rx).await?;
+    let kept = len.min(rx.len());
+    if len == MESSAGE.len() && rx[..kept] == MESSAGE[..kept] {
+        info!(
+            "UDP echo received: {} bytes, local {}",
+            len,
+            defmt::Debug2Format(&local)
+        );
+    } else {
+        warn!("The UDP echo differs from the message");
+    }
+    Ok(())
+}
+
+/// Bind a port and send each datagram back to its sender. A bound socket can send only after
+/// it has received a datagram, so the loop receives first.
+async fn udp_serve(network: &'static WifiAdapter) -> Result<(), SocketError> {
+    let (local, mut socket) =
+        UdpStack::bind_single(&network, SocketAddr::from(([0, 0, 0, 0], UDP_BIND_PORT))).await?;
+    info!("UDP server on {}", defmt::Debug2Format(&local));
+    let mut rx = [0; 128];
+    loop {
+        let (len, local, sender) = socket.receive_into(&mut rx).await?;
+        info!(
+            "UDP datagram: {} bytes from {}",
+            len,
+            defmt::Debug2Format(&sender)
+        );
+        socket.send(local, sender, &rx[..len.min(rx.len())]).await?;
+    }
 }
 
 #[embassy_executor::task]

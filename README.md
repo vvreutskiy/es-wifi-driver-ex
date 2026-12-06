@@ -22,5 +22,5 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 
 For the B-L475E-IOT01A board:
 
-* [examples/stm32l4-discovery-kit](examples/stm32l4-discovery-kit): a TCP client that sends a message and expects an echo.
+* [examples/stm32l4-discovery-kit](examples/stm32l4-discovery-kit): a TCP client that sends a message and expects an echo. With `UDP_PORT` it also does a UDP echo check.
 * [examples/stm32l4-discovery-kit-server](examples/stm32l4-discovery-kit-server): a TCP echo server.
