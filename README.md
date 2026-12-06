@@ -16,7 +16,8 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 * UDP, IPv4 only: `embedded_nal_async::UdpStack`, with connected and bound sockets and datagrams of 1 to 1460 bytes. Use `UdpStack::connect(&network, ..)`: `network.connect(..)` is TCP
 * TLS client, IPv4 only: `EsWifi::set_tls_credentials` and `EsWifi::tls_connect`. The module checks the server against one CA (see TLS limits). `EsWifi::tls_connect_insecure` does not check the server
 * MQTT client over plain TCP: `EsWifi::mqtt_connect`, `EsWifiMqtt::publish` and `EsWifiMqtt::receive_into` (command `PM`), with a login and up to 3 topics (see MQTT)
-* Link status, signal strength and disconnect: `EsWifi::link_up`, `EsWifi::rssi`, `EsWifi::disconnect` and `EsWifi::rejoin`
+* Link status, signal strength and disconnect: `EsWifi::link_up`, `EsWifi::rssi`, `EsWifi::disconnect` and `EsWifi::rejoin`. `run` checks the link by itself every 30 s (`EsWifi::set_link_check`). Poll `link_up` and call `rejoin` only when the check is off: with it on, that gives two resets
+* Join settings: `EsWifi::set_join_retries` (command `CB`) and `EsWifi::set_auto_connect` (command `CC`) (see Join and reconnect)
 * Wi-Fi scan: `EsWifi::scan` (command `F0`). It returns the 10 strongest access points, also before the join
 * All security types of the module (`C3=0..5`): the `security` parameter of `EsWifi::run` (see Security types)
 * Ping, IPv4: `EsWifi::ping` (commands `T0` to `T3`), one ping per call
@@ -34,6 +35,16 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 * `Wpa2` (3) and `WpaWpa2` (4) join.
 * `Open` (0), `Wep` (1), `Wpa` (2) and `Wpa2Tkip` (5) do not join this network. The join fails after 0.02 to 8.4 s and `run` returns `Join(UnableToAssociate)`.
 * A join with `Open` or `Wep` on a network of that type is not checked. `Open` does not send the password. The driver does not check the WEP key format.
+
+## Join and reconnect
+
+* `set_join_retries` sets `CB`. The module takes 1 to 10 and gives an error for 0 and 11, so the driver cuts the value to that range. The module default is 3 (the manual says 0 to 10 and 5; the board differs). The driver sends 2 by default. A failed try takes 6 to 10 s (a wrong SSID is slower): a failed join takes about 20 s with 2 tries, and about 42 s with 5.
+* `run` checks the link every 30 s (`set_link_check`, `None` turns it off; call it before `run`). It sends `CS` only when the network is joined, so there is no check after `disconnect`. When the module says "not connected", `run` resets the module and joins again. All sockets end. A `CS` that fails is not "not connected".
+* A failed first join returns the error from `run`. After that, a failed join (after `rejoin`, a lost link or 3 failed closes) does not return when the link check is on: `run` tries again at each check, as long as the access point is away. With the check off, the error returns as before. A bus failure always returns. A call to `disconnect` stops the retries until `rejoin`.
+* A failed join holds the adapter lock for about 20 s. While the access point is away, the lock is busy for that time at each check. `connect`, `tls_connect` and `listen` wait without an error until a join works, and `scan` waits for the join try to end.
+* `set_auto_connect` sends `CC=2` at each join, after `CB` and before `C1`. The values of the module are: 0 off, 1 join at power-up and reset (needs `Z1`, so nothing in RAM: not used), 2 auto-reconnect, 3 both. `CC` is in RAM only, and a reset clears it. The driver never sends `Z1`.
+* Checked on the board: `CC=2` does not make the module join again after `CD`, the driver join after it works, and there is no double join. A real loss of the access point is not checked. If the module joins again before the next link check, `CS` says connected and the driver does nothing: the old sockets work when the IP address is the same, and fail when it is not. Drop sockets on errors.
+* A TCP socket stays in the module after `CD` and a new join with the same IP address, but the driver treats all sockets as ended.
 
 ## Scan and ping
 

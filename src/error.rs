@@ -35,7 +35,7 @@ pub enum SocketError {
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum JoinError {
-    /// Invalid SSID
+    /// Invalid SSID. Also a bus failure on the commands `CB` and `C1`.
     InvalidSsid,
     /// Invalid passkey
     InvalidPassword,

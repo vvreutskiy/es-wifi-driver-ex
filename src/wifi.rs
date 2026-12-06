@@ -23,8 +23,16 @@ where
     ) -> Result<IpAddr, JoinError> {
         let mut response = [0; 1024];
 
-        self.at(command!(36, "CB=2"), &mut response, JoinError::InvalidSsid)
-            .await?;
+        self.at(
+            command!(36, "CB={}", self.join_retries),
+            &mut response,
+            JoinError::InvalidSsid,
+        )
+        .await?;
+        // After CB and before C1 (checked on the board). RAM only: a reset clears it.
+        if self.auto_connect {
+            self.at_ok(command!(8, "CC=2"), JoinError::Unknown).await?;
+        }
         self.at(
             command!(36, "C1={}", ssid),
             &mut response,
@@ -163,6 +171,8 @@ where
     pub(crate) async fn disconnect(&mut self) -> Result<(), SocketError> {
         // Also on an error: the link state is then unknown, so the driver treats it as left.
         self.joined = false;
+        // A deliberate leave stops the join retries of `run`.
+        self.join_failed = false;
         self.generation = self.generation.wrapping_add(1);
         self.at_ok(command!(4, "CD"), SocketError::CloseError).await
     }

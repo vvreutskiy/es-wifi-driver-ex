@@ -3407,3 +3407,193 @@ fn a_socket_dropped_after_a_reset_is_freed_without_commands() {
     assert_eq!(adapter.stale, 0);
     assert_eq!(adapter.socket_pool.try_open(), Some(0));
 }
+
+const CS_UP: &[u8] = b"\r\n1\r\nOK\r\n> ";
+const CS_DOWN: &[u8] = b"\r\n0\r\nOK\r\n> ";
+const JOIN_FAILED: &[u8] = b"\r\n[JOIN   ] Failed\r\nERROR\r\n> ";
+
+/// The replies of one join: `MT`, `CB`, `C1`, `C2`, `C3`, `C4`, then `C0`.
+fn join_replies(last: &'static [u8]) -> [&'static [u8]; 7] {
+    [OK, OK, OK, OK, OK, OK, last]
+}
+
+fn count(wifi: &EsWifi<Mock>, command: &str) -> usize {
+    wifi_sent(wifi).iter().filter(|c| c.starts_with(command)).count()
+}
+
+#[test]
+fn link_check_rejoins_when_the_link_is_down() {
+    let wifi = EsWifi::new(Mock::default());
+    wifi.set_link_check(Some(Duration::from_millis(50)));
+    feed(&wifi, &join_replies(JOINED));
+    feed(&wifi, &[CS_DOWN]);
+    feed(&wifi, &join_replies(JOINED));
+
+    let run = wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp);
+    assert!(within(300, run).is_none());
+
+    assert_eq!(count(&wifi, "C0"), 2);
+    assert_eq!(block_on(wifi.adapter.lock()).bus.resets, 2);
+}
+
+#[test]
+fn link_check_does_not_rejoin_after_disconnect() {
+    let wifi = EsWifi::new(Mock::default());
+    wifi.set_link_check(Some(Duration::from_millis(100)));
+    feed(&wifi, &join_replies(JOINED));
+
+    let result = within(
+        400,
+        select(
+            wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp),
+            async {
+                Timer::after(Duration::from_millis(20)).await;
+                feed(&wifi, &[OK]);
+                wifi.disconnect().await.unwrap();
+                Timer::after(Duration::from_millis(300)).await;
+            },
+        ),
+    );
+
+    assert!(matches!(result, Some(Either::Second(()))));
+    assert_eq!(count(&wifi, "CS"), 0);
+    assert_eq!(count(&wifi, "C0"), 1);
+}
+
+#[test]
+fn a_failed_rejoin_is_tried_again_at_the_next_check() {
+    let wifi = EsWifi::new(Mock::default());
+    wifi.set_link_check(Some(Duration::from_millis(50)));
+    feed(&wifi, &join_replies(JOINED));
+    feed(&wifi, &join_replies(JOIN_FAILED));
+    feed(&wifi, &join_replies(JOINED));
+    assert!(wifi.control.try_send(Control::Rejoin).is_ok());
+
+    let run = wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp);
+    assert!(within(300, run).is_none());
+
+    assert_eq!(count(&wifi, "C0"), 3);
+    assert!(block_on(wifi.adapter.lock()).joined);
+}
+
+#[test]
+fn a_failed_rejoin_returns_the_error_when_the_link_check_is_off() {
+    let wifi = EsWifi::new(Mock::default());
+    wifi.set_link_check(None);
+    feed(&wifi, &join_replies(JOINED));
+    feed(&wifi, &join_replies(JOIN_FAILED));
+    assert!(wifi.control.try_send(Control::Rejoin).is_ok());
+
+    let run = wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp);
+
+    let result = within(300, run);
+    assert!(matches!(result, Some(Err(crate::Error::Join(JoinError::UnableToAssociate)))));
+}
+
+#[test]
+fn run_returns_a_failed_first_join() {
+    let wifi = EsWifi::new(Mock::default());
+    feed(&wifi, &join_replies(JOIN_FAILED));
+
+    let result = block_on(wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp));
+
+    assert!(matches!(result, Err(crate::Error::Join(JoinError::UnableToAssociate))));
+}
+
+#[test]
+fn a_disconnect_stops_the_join_retries() {
+    let wifi = EsWifi::new(Mock::default());
+    wifi.set_link_check(Some(Duration::from_millis(100)));
+    feed(&wifi, &join_replies(JOINED));
+    feed(&wifi, &join_replies(JOIN_FAILED));
+    assert!(wifi.control.try_send(Control::Rejoin).is_ok());
+
+    let result = within(
+        400,
+        select(
+            wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp),
+            async {
+                Timer::after(Duration::from_millis(20)).await;
+                feed(&wifi, &[OK]);
+                wifi.disconnect().await.unwrap();
+                Timer::after(Duration::from_millis(300)).await;
+            },
+        ),
+    );
+
+    assert!(matches!(result, Some(Either::Second(()))));
+    assert_eq!(count(&wifi, "C0"), 2);
+}
+
+#[test]
+fn join_sends_the_join_retries_and_auto_connect() {
+    let wifi = EsWifi::new(Mock::default());
+    wifi.set_join_retries(5);
+    wifi.set_auto_connect(true);
+    let mut replies = vec![OK, OK, OK, OK, OK, OK, OK, JOINED];
+    replies.extend([OK, OK, OK, OK, OK, OK, OK, JOINED]);
+    feed(&wifi, &replies);
+    assert!(wifi.control.try_send(Control::Rejoin).is_ok());
+    assert!(wifi.control.try_send(Control::Rejoin).is_ok());
+
+    // The second Rejoin fails in `start`: the mock has no reply left for MT=1.
+    let result = block_on(wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp));
+
+    assert!(matches!(result, Err(crate::Error::Bus(()))));
+    let sent = wifi_sent(&wifi);
+    // The join order: CB, CC, then C1.
+    let join: Vec<_> = sent.iter().map(String::as_str).collect();
+    assert_eq!(&join[1..4], ["CB=5\r\n", "CC=2\r\n", "C1=mynet\r\n"]);
+    assert_eq!(count(&wifi, "CC=2"), 2);
+    assert_eq!(count(&wifi, "CB=5"), 2);
+}
+
+#[test]
+fn join_sends_no_cc_by_default() {
+    let wifi = EsWifi::new(Mock::default());
+    feed(&wifi, &join_replies(JOINED));
+
+    block_on(wifi.reset("mynet", "secret", Security::Wpa2, IpConfig::Dhcp)).unwrap();
+
+    assert_eq!(count(&wifi, "CC"), 0);
+    assert_eq!(count(&wifi, "CB=2"), 1);
+}
+
+#[test]
+fn set_join_retries_cuts_the_value_to_1_and_10() {
+    for (retries, command) in [(0, "CB=1\r\n"), (11, "CB=10\r"), (255, "CB=10\r")] {
+        let wifi = EsWifi::new(Mock::default());
+        wifi.set_join_retries(retries);
+        feed(&wifi, &join_replies(JOINED));
+
+        block_on(wifi.reset("mynet", "secret", Security::Wpa2, IpConfig::Dhcp)).unwrap();
+
+        assert_eq!(wifi_sent(&wifi)[1], command);
+    }
+}
+
+#[test]
+fn run_takes_a_link_check_interval_of_the_maximum() {
+    let wifi = EsWifi::new(Mock::default());
+    wifi.set_link_check(Some(Duration::MAX));
+    feed(&wifi, &join_replies(JOINED));
+
+    // No panic, and no check: the deadline does not exist.
+    let run = wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp);
+    assert!(within(100, run).is_none());
+    assert_eq!(count(&wifi, "CS"), 0);
+}
+
+#[test]
+fn link_check_keeps_the_link_when_the_module_says_connected() {
+    let wifi = EsWifi::new(Mock::default());
+    wifi.set_link_check(Some(Duration::from_millis(50)));
+    feed(&wifi, &join_replies(JOINED));
+    feed(&wifi, &[CS_UP]);
+
+    let run = wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp);
+    assert!(within(120, run).is_none());
+
+    assert_eq!(count(&wifi, "CS"), 2);
+    assert_eq!(count(&wifi, "C0"), 1);
+}

@@ -8,6 +8,9 @@ use heapless::String;
 /// The module default of `PY`, the timeout of the TCP stack (connect and `S3`), in ms.
 pub(crate) const PY_DEFAULT_MS: u16 = 10_000;
 
+/// The `CB` value that the driver sends by default. The module default is 3.
+pub(crate) const JOIN_RETRIES_DEFAULT: u8 = 2;
+
 /// The `PY` value for a write timeout, in ms. `PY=0` means "no limit": the module hangs on a
 /// stalled write. 30 s stays below the 60 s ready timeout of the bus, so the module answers first.
 pub(crate) fn write_timeout_ms(timeout: Duration) -> u16 {
@@ -34,6 +37,12 @@ pub(crate) struct DriverState<B: Bus> {
     /// Bit n is set when slot n was in use at the last reset: the module has forgotten it, so
     /// `close` frees it with no command. `socket` clears the bit.
     pub(crate) stale: u8,
+    /// The `CB` value of the next join.
+    pub(crate) join_retries: u8,
+    /// Send `CC=2` at the next join.
+    pub(crate) auto_connect: bool,
+    /// The last join failed and `run` has not joined since, or `disconnect` has not been called.
+    pub(crate) join_failed: bool,
 }
 
 impl<B: Bus> DriverState<B> {
@@ -48,6 +57,9 @@ impl<B: Bus> DriverState<B> {
             py: PY_DEFAULT_MS,
             mqtt: None,
             stale: 0,
+            join_retries: JOIN_RETRIES_DEFAULT,
+            auto_connect: false,
+            join_failed: false,
         }
     }
 

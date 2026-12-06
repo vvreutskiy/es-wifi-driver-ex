@@ -9,7 +9,6 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 - Access point mode: `A0`–`A2`.
 - Multi-client server: `P7`.
 - MQTT: TLS, will, retain, QoS 1 and 2 for the subscribe, the topic of a received message, and a blocking receive.
-- Auto-connect and join retry: `CC`, `CB`.
 - Over-the-air update.
 
 ## Issues
@@ -18,7 +17,7 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 - The join reply parser (`take_until(",")` in src/parser.rs) fails on an SSID with a comma. This is a guess: not checked.
 - The `C2` command string (the password) in `join` is on the stack and is not cleared.
 - A panic ends in a HardFault in `__aeabi_memclr8` after the panic message. Not investigated.
-- The Wi-Fi join often failed 2 or 3 times before it worked. Each retry takes about 13 s. The read path fixes of 2026-12-06 (stuffing, ready pin wait) may have removed this: the last 4 board runs joined at the first try. Counted with commit 49ed487 (2026-12-06): 3 failures in 12 starts, in 2 of the starts, always `Join(UnableToAssociate)`, 8 to 17 s each; the joins took 3.5 to 17.6 s. So the stuffing fix did not remove it. No count on the old commit.
+- The Wi-Fi join often failed 2 or 3 times before it worked. A failed join takes about 20 s with `CB=2` (board: 6 to 10 s per try). The read path fixes of 2026-12-06 (stuffing, ready pin wait) may have removed this: the last 4 board runs joined at the first try. Counted with commit 49ed487 (2026-12-06): 3 failures in 12 starts, in 2 of the starts, always `Join(UnableToAssociate)`, 8 to 17 s each; the joins took 3.5 to 17.6 s. So the stuffing fix did not remove it. No count on the old commit.
 - UDP `receive_into` has no timeout and its future must not be dropped. Add a receive with a timeout that ends between two `R0` commands.
 - A read on a closed client returns `ReadError`, not `Ok(0)`.
 - `parser::atoi_u8` overflows for values above 255 and panics in debug builds (used by `ip_addr` in the join and connect reply parsers).
@@ -83,14 +82,15 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 - Bus drain, checked on the board (2026-12-06): with a temporary 256-byte scan buffer, `scan` returned the 2 or 3 access points of the complete lines, and the next commands (join, DNS, ping, TCP, UDP and TLS echo) got clean replies. The 8 KB cap is not checked on the board.
 - Not checked: a scan with a non-ASCII SSID (a name that is not UTF-8 is skipped), a ping while a socket is open, and the `F1`, `F2` and `F4` filters.
 - Not checked: the first ping to a live host timed out twice in 1 of 6 board runs (the request left the module about 0.95 s late; maybe the ARP lookup). The next pings worked. `ping` says so in its doc.
-- Not checked: the raw reply bytes, what `CD` does to open client sockets, and whether the module joins again by itself after `CD` (the `CC` auto-connect mode).
+- `CC` auto-connect, checked on the board (2026-12-07): `CC=2` and `CC=3` do not join again after `CD` (45 s), a reset clears `CC`, and a join after `CC=2` works with no double join. Not checked: `CC` on a real loss of the access point (the link check can race the module join), and the raw reply bytes after `CD`. A TCP socket survives `CD` and a manual `C0` with the same IP address.
+- Link check: a `CS` that fails on the bus (60 s ready timeout, adapter lock held) repeats at each check and never resets the module.
+- Link check: after `CS` says 0, the user can call `disconnect()` before `reset` takes the lock: the driver then joins.
 
 ## Improvements
 
 From the review of the Zephyr `eswifi` driver and ST `es_wifi.c` (2026-12-05), ranked:
 
 - Reset the module when it sends data without end (ST `es_wifi_io.c`). Today `Pins::read` drops the bytes that do not fit and returns `Timeout` after 8 KB of dropped bytes. The module is not reset.
-- Check the link on a timer in `run`: call `link_up` every 30 s and `rejoin` when it returns false. Zephyr does this, but it stops polling after the first disconnect: do not copy that.
 - Check the reply structure for read data. `command_ok` fails when the word `ERROR` is anywhere in the reply, so a data reply that contains it can fail by mistake.
 - End of stream on read. After a module error on `R0` (reply `-1`), close the socket and return `Ok(0)`. This also fixes the "read on a closed client" issue.
 - Reject a carriage return character in the SSID and the password in `join`. It would inject a command. Zephyr has the same gap.

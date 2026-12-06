@@ -43,7 +43,7 @@ use transport::DriverState;
 use {
     core::cell::Cell,
     embassy_sync::{blocking_mutex::raw::NoopRawMutex, channel::Channel},
-    embassy_time::{Duration, Timer, with_timeout},
+    embassy_time::{Duration, Instant, Timer, with_deadline, with_timeout},
     futures_intrusive::sync::{LocalMutex, LocalMutexGuard},
 };
 
@@ -65,6 +65,12 @@ where
     pub(crate) write_timeout_ms: Cell<u16>,
     /// An `EsWifiMqtt` exists. The module has one MQTT client.
     pub(crate) mqtt_owned: Cell<bool>,
+    /// The `CB` value of the next join.
+    pub(crate) join_retries: Cell<u8>,
+    /// Send `CC=2` at each join.
+    pub(crate) auto_connect: Cell<bool>,
+    /// The time between two link checks in `run`, or `None` for no check.
+    pub(crate) link_check: Cell<Option<Duration>>,
 }
 
 impl<B> EsWifi<B>
@@ -81,7 +87,42 @@ where
             close_pending: Cell::new(0),
             write_timeout_ms: Cell::new(transport::PY_DEFAULT_MS),
             mqtt_owned: Cell::new(false),
+            join_retries: Cell::new(transport::JOIN_RETRIES_DEFAULT),
+            auto_connect: Cell::new(false),
+            link_check: Cell::new(Some(Duration::from_secs(30))),
         }
+    }
+
+    /// Set how many times the module tries to join the network (command `CB`), for the next
+    /// join. The value is cut to 1 .. 10, the range that the module takes (checked on the board;
+    /// the manual says 0 .. 10). The default is 2: the module default is 3. A failed try takes 6
+    /// to 10 s, so a failed join takes about 20 s with 2 tries.
+    pub fn set_join_retries(&self, retries: u8) {
+        self.join_retries.set(retries.clamp(1, 10));
+    }
+
+    /// Send `CC=2` (auto-reconnect of the module) at each join. The default is off: the driver
+    /// sends no `CC`. The module keeps `CC` in RAM only, and the driver never sends `Z1`.
+    ///
+    /// The module values are: 0 off, 1 join at power-up and reset (needs `Z1`, so nothing in RAM
+    /// to join with), 2 reconnect, 3 both. The driver uses 2. Checked on the board: the module
+    /// does not join again after `CD`, and a reset clears `CC`. A real loss of the access point
+    /// is not checked. When the module joins again before the next link check, `CS` says
+    /// connected and the driver does nothing: the old sockets then work when the IP address is
+    /// the same and fail when it is not, so drop them on errors. When the link check sees the
+    /// link down first, the driver resets the module and joins, and all sockets end.
+    pub fn set_auto_connect(&self, on: bool) {
+        self.auto_connect.set(on);
+    }
+
+    /// Set the time between two link checks in [`EsWifi::run`], or `None` for no check. The
+    /// default is 30 s. At each check, `run` sends `CS` when the network is joined. When the
+    /// module says "not connected", `run` resets the module and joins again, and all sockets end.
+    /// When that join fails, `run` does not return: it tries again at the next check. With
+    /// `None`, a failed join returns the error from `run`. There is no check after
+    /// [`EsWifi::disconnect`], and a short interval sends `CS` all the time. Call it before `run`.
+    pub fn set_link_check(&self, interval: Option<Duration>) {
+        self.link_check.set(interval);
     }
 
     /// Set the write timeout of the sockets that are opened after this call (TCP, TLS and the
@@ -129,11 +170,12 @@ where
             .map_err(Error::Bus)?;
         // Two locks, not one: a scan that waits during `start` runs before the join.
         let mut adapter = self.adapter.lock().await;
+        adapter.join_retries = self.join_retries.get();
+        adapter.auto_connect = self.auto_connect.get();
         debug!("Joining Wi-Fi network...");
-        adapter
-            .join(ssid, psk, security, ip_config)
-            .await
-            .map_err(Error::Join)?;
+        let result = adapter.join(ssid, psk, security, ip_config).await;
+        adapter.join_failed = result.is_err();
+        result.map_err(Error::Join)?;
         debug!("Wi-Fi network joined");
         adapter.joined = true;
         Ok(())
@@ -141,8 +183,9 @@ where
 
     /// Return `true` when the module is connected to the Wi-Fi network (command `CS`).
     ///
-    /// The module sends no message when the link is lost, so poll this function to detect it,
-    /// then call [`EsWifi::rejoin`].
+    /// The module sends no message when the link is lost. [`EsWifi::run`] checks it by itself
+    /// (see [`EsWifi::set_link_check`]). Poll this function and call [`EsWifi::rejoin`] only when
+    /// the check is off: with it on, both would reset the module, two resets for one loss.
     ///
     /// The errors are [`SocketError`], like the other socket calls, so that the type has no bus
     /// parameter: `ReadError` when the command fails. A failed command is not "disconnected".
@@ -213,8 +256,9 @@ where
     /// an empty list when the module finds none. A scan takes about 2 s.
     ///
     /// Works at any time after `run` has reset the module: before the join, after a failed
-    /// join, and after [`EsWifi::disconnect`]. Waits while a join attempt runs (up to about
-    /// 10 s), and for ever when `run` is not called. Other sockets wait while a scan runs. A
+    /// join, and after [`EsWifi::disconnect`]. Waits while a join attempt runs (a failed join
+    /// takes about 20 s, and with the link check on it repeats at each check while the access
+    /// point is away), and for ever when `run` is not called. Other sockets wait while a scan runs. A
     /// reply of more than 2560 bytes (about 28 access points) is cut after its last complete
     /// line: a strong access point in the cut part is missing. Returns `ReadError` when the
     /// command fails or the reply has a bad format.
@@ -295,6 +339,7 @@ where
     }
 
     /// Leave the Wi-Fi network (command `CD`). Returns `CloseError` when the command fails.
+    /// The link check and the join retries of `run` stop until [`EsWifi::rejoin`].
     ///
     /// Listeners return `AcceptError` after this call, and `listen` waits until the network
     /// is joined again. Open client sockets are not closed by the driver: do not use them.
@@ -305,13 +350,16 @@ where
 
     /// Ask `run` to reset the module and join the network again, for example after
     /// [`EsWifi::disconnect`] or a lost link. Returns before the join is done: `listen` waits
-    /// for it. When the join fails, `run` returns the error.
+    /// for it. When the join fails, `run` returns the error, but only when the link check is off:
+    /// else it tries again at the next check (see [`EsWifi::set_link_check`]).
     pub async fn rejoin(&self) {
         self.control.send(Control::Rejoin).await;
     }
 
     /// Reset the module, join the network with `security` and `ip_config`, and run the driver.
-    /// Returns when a join fails. The module resets its IP settings to DHCP at each reset, so
+    /// Returns when the first join fails or the bus fails. A later failed join (after
+    /// [`EsWifi::rejoin`], a lost link or a failed close) does not return when the link check is
+    /// on: `run` tries again at each check. The module resets its IP settings to DHCP at each reset, so
     /// the driver sends `ip_config` again at each join (after [`EsWifi::rejoin`] and after a
     /// module reset). An invalid [`StaticIp`] gives `Join(InvalidIpConfig)`, and the driver
     /// sends nothing to the module. The module is then not reset: `scan`, `mac` and
@@ -333,6 +381,7 @@ where
             }
         }
         self.reset(ssid, psk, security, ip_config).await?;
+        let mut last_check = Instant::now();
         loop {
             // A wake is lost when the channel is full, but the bits stay. Every wake sweeps them all.
             if self.stop_pending.get() != 0 {
@@ -345,13 +394,57 @@ where
                 }
                 if !self.close_dropped(id).await {
                     // Resetting adapter to get it out of the bad state.
-                    self.reset(ssid, psk, security, ip_config).await?;
+                    self.try_join(ssid, psk, security, ip_config, &mut last_check).await?;
                 }
             }
-            if let Control::Rejoin = self.control.receive().await {
-                self.reset(ssid, psk, security, ip_config).await?;
+            // A deadline, not a timeout: a sweep wake must not push the check back. `None`: no check.
+            let woke = match self.link_check.get().and_then(|d| last_check.checked_add(d)) {
+                Some(at) => with_deadline(at, self.control.receive()).await.ok(),
+                None => Some(self.control.receive().await),
+            };
+            match woke {
+                Some(Control::Rejoin) => {
+                    self.try_join(ssid, psk, security, ip_config, &mut last_check).await?;
+                }
+                Some(Control::Sweep) => {}
+                None => {
+                    let lost = self.link_lost().await;
+                    last_check = Instant::now();
+                    if lost {
+                        self.try_join(ssid, psk, security, ip_config, &mut last_check).await?;
+                    }
+                }
             }
         }
+    }
+
+    /// Reset and join. A failed join is not an error when the link check is on: `run` tries again
+    /// at the next check. `last_check` restarts, so the interval counts from the end of the join.
+    async fn try_join(
+        &self,
+        ssid: &str,
+        psk: &str,
+        security: Security,
+        ip_config: IpConfig,
+        last_check: &mut Instant,
+    ) -> Result<(), Error<B::Error>> {
+        let result = match self.reset(ssid, psk, security, ip_config).await {
+            Err(Error::Join(e)) if self.link_check.get().is_some() => {
+                warn!("Join failed: {:?}", e);
+                Ok(())
+            }
+            r => r,
+        };
+        *last_check = Instant::now();
+        result
+    }
+
+    /// The last join failed, or the module says that it is not connected.
+    async fn link_lost(&self) -> bool {
+        let mut adapter = self.adapter.lock().await;
+        // `CS` only after a join: not after `disconnect` (joined is false) or `wedged` (started is false).
+        adapter.join_failed
+            || (adapter.joined && adapter.started && matches!(adapter.link_up().await, Ok(false)))
     }
 
     /// Close the dropped client on socket `id`, with 3 tries. Returns `false` when all failed.
