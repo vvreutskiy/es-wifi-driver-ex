@@ -52,7 +52,8 @@ Lower value:
 - Scan and ping, checked on the board (2026-12-06): `F0` before the join and after a failed join, 10 to 23 access points in a reply of up to 1877 bytes, an empty scan, `T0` to a live host, to a dead address (`Timeout` after about 1 s) and before the join (`ERROR`), and `C3` 0 to 5 on a WPA2 AES network.
 - Driver scan and ping, checked on the board with commit 4e4a519 (2026-12-06): `scan` before the join (10 access points in about 2.4 s), after a wrong-PSK join failure, after `disconnect`, and while a TCP socket is open; `ping` to a live host (2 ms, one echo request in tcpdump) and to two dead addresses (`Timeout` after 1.03 s, then the module works); `Security` 3 and 4 join, 0, 1, 2 and 5 give `Join(UnableToAssociate)`.
 - Not checked: a join with WEP and with an open network (`Security::Wep`, `Security::Open`). A phone hotspot set to open could test it.
-- Not checked: the bus drain on the board (a scan reply larger than the buffer; test with a temporary 256-byte scan buffer), a scan with a non-ASCII SSID (a name that is not UTF-8 is skipped), a ping while a socket is open, and the `F1`, `F2` and `F4` filters.
+- Bus drain, checked on the board (2026-12-06): with a temporary 256-byte scan buffer, `scan` returned the 2 or 3 access points of the complete lines, and the next commands (join, DNS, ping, TCP, UDP and TLS echo) got clean replies. The 8 KB cap is not checked on the board.
+- Not checked: a scan with a non-ASCII SSID (a name that is not UTF-8 is skipped), a ping while a socket is open, and the `F1`, `F2` and `F4` filters.
 - Not checked: the first ping to a live host timed out twice in 1 of 6 board runs (the request left the module about 0.95 s late; maybe the ARP lookup). The next pings worked. `ping` says so in its doc.
 - Not checked: the raw reply bytes, what `CD` does to open client sockets, and whether the module joins again by itself after `CD` (the `CC` auto-connect mode).
 
