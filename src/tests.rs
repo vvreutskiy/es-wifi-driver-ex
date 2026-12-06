@@ -2548,8 +2548,8 @@ fn mqtt_connect_sends_the_settings() {
             "P4=1883\x0D",
             "PM=0,es-wifi\x0D\x0A",
             "PM=1,0,es/in\x0D\x0A",
-            "PM=1,1,\x0D",
-            "PM=1,2,\x0D",
+            "PM=1,1,es/in\x0D\x0A",
+            "PM=1,2,es/in\x0D\x0A",
             "PM=2,0\x0D\x0A",
             "PM=3,\x0D",
             "PM=4,\x0D",
@@ -2589,7 +2589,7 @@ fn mqtt_connect_sends_the_login() {
 }
 
 #[test]
-fn mqtt_connect_clears_unused_topics_and_login() {
+fn mqtt_connect_copies_topic_0_to_unused_indexes_and_clears_login() {
     let wifi = joined_wifi(&mqtt_replies());
     let config = MqttConfig {
         subscribe: &["a/1", "b/2"],
@@ -2604,11 +2604,28 @@ fn mqtt_connect_clears_unused_topics_and_login() {
         [
             "PM=1,0,a/1\x0D\x0A",
             "PM=1,1,b/2\x0D\x0A",
-            "PM=1,2,\x0D",
+            "PM=1,2,a/1\x0D\x0A",
             "PM=2,0\x0D\x0A",
             "PM=3,\x0D",
             "PM=4,\x0D"
         ]
+    );
+}
+
+#[test]
+fn mqtt_connect_without_topics_sets_the_quote_topic_for_all_indexes() {
+    let wifi = joined_wifi(&mqtt_replies());
+    let config = MqttConfig {
+        subscribe: &[],
+        ..mqtt_config()
+    };
+
+    let result = within(1000, wifi.mqtt_connect(broker(), &config));
+
+    assert!(matches!(result, Some(Ok(_))));
+    assert_eq!(
+        wifi_sent(&wifi)[5..8],
+        ["PM=1,0,\"\x0D\x0A", "PM=1,1,\"\x0D\x0A", "PM=1,2,\"\x0D\x0A"]
     );
 }
 

@@ -196,6 +196,19 @@ where
                 if start.elapsed() > self.ready_timeout {
                     return Err(PinError::Timeout);
                 }
+                // Without an await, an outer `with_timeout` never fires: a hung module held the
+                // bus until the ready timeout.
+                let mut yielded = false;
+                core::future::poll_fn(|cx| {
+                    if yielded {
+                        core::task::Poll::Ready(())
+                    } else {
+                        yielded = true;
+                        cx.waker().wake_by_ref();
+                        core::task::Poll::Pending
+                    }
+                })
+                .await;
                 continue;
             }
 
@@ -546,6 +559,24 @@ mod tests {
         let result = block_on(bus.read(&mut response));
 
         assert!(matches!(result, Err(PinError::Timeout)));
+    }
+
+    #[test]
+    fn read_gives_way_so_that_an_outer_timeout_fires_during_stuffing() {
+        let spi = Spi {
+            stuff: true,
+            ..Spi::default()
+        };
+        let mut bus = Pins::new(spi, Out, Out, Out, Ready(true))
+            .with_ready_timeout(Duration::from_secs(30));
+        let mut response = [0u8; 8];
+
+        let result = block_on(with_timeout(
+            Duration::from_millis(50),
+            bus.read(&mut response),
+        ));
+
+        assert!(result.is_err());
     }
 
     /// The command `CS` and a carriage return.

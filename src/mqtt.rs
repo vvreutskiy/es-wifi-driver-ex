@@ -36,7 +36,11 @@ pub struct MqttConfig<'a> {
     pub client_id: &'a str,
     /// Keep-alive in seconds (`PM=6`). The module sends the ping by itself. 0: no ping.
     pub keep_alive_secs: u16,
-    /// 0 to 3 topics to subscribe to (`PM=1`), each 1 to 64 bytes. The QoS is 0.
+    /// 0 to 3 topics to subscribe to (`PM=1`), each 1 to 64 bytes. The QoS is 0. The module has
+    /// no command that clears a topic, so the driver sends all 3 `PM=1` indexes. It sends a copy
+    /// of topic 0 for each unused index: the broker sees the same SUBSCRIBE again, and a message
+    /// arrives once. With no topic, the driver sends the topic `"` for all 3, and the broker sees
+    /// SUBSCRIBEs to the topic `"`.
     pub subscribe: &'a [&'a str],
     /// User name (`PM=3`), 1 to 32 bytes. `Some` turns the login on (`PM=2,1`).
     pub user: Option<&'a str>,
@@ -101,9 +105,12 @@ where
             .await?;
         self.mqtt_ok(command!(16, "PM=0,{}", IDLE_TOPIC), err)
             .await?;
-        // All 3 indexes, so that the topics of the last session go away.
+        // All 3 indexes, because the module keeps them and no command clears one: an empty topic
+        // makes it subscribe to `2`. An unused index gets a copy of topic 0 (one message, a
+        // duplicate SUBSCRIBE), or `"` when there is no topic (a subscribe to the topic `"`).
+        let unused = config.subscribe.first().copied().unwrap_or("\"");
         for i in 0..3 {
-            let topic = config.subscribe.get(i).copied().unwrap_or("");
+            let topic = config.subscribe.get(i).copied().unwrap_or(unused);
             self.mqtt_ok(command!(80, "PM=1,{},{}", i, topic), err)
                 .await?;
         }
@@ -211,6 +218,10 @@ where
     /// after 10 s the call returns `Timeout`, and the driver resets the module and joins the
     /// network again. That ends every socket, and the open ones return errors: drop them.
     ///
+    /// Do not call [`EsWifi::utc_time`] before `mqtt_connect`: after it, the module did not
+    /// answer `P6=1` in 10 of 10 board runs, and the call ended as `Timeout` with a reset. The
+    /// cause is not known.
+    ///
     /// The adapter is locked during the connect (up to 10 s). Do not drop the future (for
     /// example with `with_timeout`): the reply stays in the module and corrupts the next command.
     /// A dropped future also loses the socket slot for good, and can leave a live session in the
@@ -288,8 +299,8 @@ where
 /// The module does not reconnect. When the broker goes away (a restart, for example), the
 /// module stops answering. The next call returns `Timeout` after 10 s, and the driver resets
 /// the module and joins the network again. That ends every socket. Drop the session and call
-/// [`EsWifi::mqtt_connect`] again. A reset can come up to 60 s after the `Timeout`, for each
-/// socket call that waits for the module.
+/// [`EsWifi::mqtt_connect`] again. A TCP call that waits for the hung module can take up to
+/// 60 s (the ready timeout of the bus) before it fails.
 ///
 /// After a reset, a disconnect or a rejoin, every call returns `SocketClosed`. Do not drop the
 /// futures (for example with `with_timeout`): the reply stays in the module and corrupts the
@@ -354,8 +365,9 @@ where
     /// Ask the module once for a message (about 0.13 s when there is none). `Ok(None)`: no
     /// message. `Ok(Some(len))`: the length of the message, of which `min(len, buf.len())`
     /// bytes are in `buf`. The module sends no topic, and one message for each call, in order.
-    /// An empty message is lost. A message of more than 1460 bytes is lost and returns
-    /// `ReadError`: the next call works. Call it again after a pause, for example with a `Timer`.
+    /// An empty message is lost. A message of more than 1460 bytes returns `ReadError`, or, for
+    /// a longer one (2000 bytes on the board), `Timeout` and a reset of the module. Set
+    /// `message_size_limit` in the broker. Call it again after a pause, for example with a `Timer`.
     ///
     /// The adapter is locked for the call.
     pub async fn receive_into(&mut self, buf: &mut [u8]) -> Result<Option<usize>, SocketError> {
