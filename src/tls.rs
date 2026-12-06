@@ -1,7 +1,7 @@
 use crate::bus::Bus;
 use crate::error::SocketError;
 use crate::parser::{self, ConnectResponse};
-use crate::transport::DriverState;
+use crate::transport::{DriverState, PY_DEFAULT_MS};
 use crate::{Control, EsWifi, EsWifiSocket, udp};
 use core::net::{SocketAddr, SocketAddrV4};
 use embassy_time::{Duration, Timer, with_timeout};
@@ -70,6 +70,8 @@ where
         self.at_ok(command!(32, "P3={}", remote.ip()), err).await?;
         self.at_ok(command!(16, "P4={}", remote.port()), err)
             .await?;
+        // `PY` is also the connect timeout: the handshake runs with the module default.
+        self.set_py(PY_DEFAULT_MS, err).await?;
         let mut response = [0u8; 256];
         let reply = with_timeout(
             HANDSHAKE_TIMEOUT,
@@ -205,6 +207,7 @@ where
             adapter: self,
             control: self.control.sender().into(),
             connect_timeout: Duration::from_secs(60),
+            write_timeout_ms: self.write_timeout_ms.get(),
             server: false,
         })
     }

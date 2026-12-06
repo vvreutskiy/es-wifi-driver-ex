@@ -1,7 +1,7 @@
 use crate::bus::Bus;
 use crate::error::SocketError;
 use crate::parser::{self, CloseResponse, ConnectResponse, ReadResponse, WriteResponse};
-use crate::transport::DriverState;
+use crate::transport::{DriverState, PY_DEFAULT_MS};
 use core::net::SocketAddr;
 
 impl<B> DriverState<B>
@@ -28,6 +28,8 @@ where
                 .await?;
             self.at(command!(32, "P4={}", remote.port()), &mut response, err)
                 .await?;
+            // `PY` is also the connect timeout: a short write timeout must not shorten it.
+            self.set_py(PY_DEFAULT_MS, err).await?;
             let response = self.at(command!(8, "P6=1"), &mut response, err).await?;
 
             match parser::connect_response(response) {
@@ -72,16 +74,31 @@ where
             .await
             .map_err(|_| SocketError::WriteError)?;
 
-        if let Ok((_, WriteResponse::Ok(len))) = parser::write_response(response) {
-            Ok(len)
-        } else {
-            trace!("Error reading response");
-            trace!("response:  {:?}", core::str::from_utf8(response).unwrap());
-            Err(SocketError::WriteError)
+        match parser::write_response(response) {
+            Ok((_, WriteResponse::Ok(len))) => Ok(len),
+            // The peer took no data within `PY`. The module sends the same reply for every
+            // later `S3` on this connection.
+            Ok((_, WriteResponse::Timeout)) => Err(SocketError::Timeout),
+            _ => {
+                trace!("Error reading response");
+                trace!("response:  {:?}", response);
+                Err(SocketError::WriteError)
+            }
         }
     }
 
-    pub(crate) async fn write(&mut self, handle: u8, buf: &[u8]) -> Result<usize, SocketError> {
+    /// Write `buf` to a TCP or TLS socket with one `S3` for each 1200 bytes. Returns the length
+    /// that the module took, which can be less than `buf.len()`. `timeout_ms` is the `PY` value.
+    pub(crate) async fn write(
+        &mut self,
+        handle: u8,
+        buf: &[u8],
+        timeout_ms: u16,
+    ) -> Result<usize, SocketError> {
+        // Ok(0) only for an empty buffer (embedded-io), and there is nothing to send.
+        if buf.is_empty() {
+            return Ok(0);
+        }
         let mut response = [0u8; 32];
         trace!("Write request with {} bytes", buf.len());
         self.at(
@@ -90,11 +107,29 @@ where
             SocketError::WriteError,
         )
         .await?;
+        self.set_py(timeout_ms, SocketError::WriteError).await?;
+        let mut sent = 0;
         for chunk in buf.chunks(1200) {
             trace!("Writing {} bytes to adapter", chunk.len());
-            self.s3(chunk).await?;
+            match self.s3(chunk).await {
+                Ok(n) => {
+                    // A count above the chunk must not make `write_all` slice out of range.
+                    sent += n.min(chunk.len());
+                    if n < chunk.len() {
+                        break;
+                    }
+                }
+                // embedded-io: a write that sent data returns `Ok(n)`, and the next call returns
+                // the error. Else a retry sends the chunks twice. The next write gets `Timeout` at once.
+                Err(SocketError::Timeout) if sent > 0 => break,
+                Err(e) => return Err(e),
+            }
         }
-        Ok(buf.len())
+        // The module took 0 bytes and said OK. `Ok(0)` would make `write_all` fail.
+        if sent == 0 {
+            return Err(SocketError::WriteError);
+        }
+        Ok(sent)
     }
 
     pub(crate) async fn read(&mut self, handle: u8, buf: &mut [u8]) -> Result<usize, SocketError> {

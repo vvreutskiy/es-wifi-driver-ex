@@ -80,6 +80,8 @@ async fn main(spawner: embassy_executor::Spawner) {
     let adapter = WifiAdapter::new(Pins::new(spi, cs, reset, wake, ready));
     static NETWORK: StaticCell<WifiAdapter> = StaticCell::new();
     let network = NETWORK.init(adapter);
+    // A write that the server does not take fails after 5 s (command PY), not after 10 s.
+    network.set_write_timeout(Duration::from_secs(5));
 
     spawner.spawn(network_task(network).unwrap());
 
@@ -144,6 +146,13 @@ async fn main(spawner: embassy_executor::Spawner) {
             Ok(t) => info!("Ping {}: {} ms", defmt::Debug2Format(&ip), t.as_millis()),
             Err(e) => warn!("Ping failed: {:?}", e),
         }
+    }
+
+    // The UTC time (command GT). The module gets it from the internet.
+    match network.utc_time().await {
+        Ok(Some(secs)) => info!("UTC time: {} s since 1970", secs),
+        Ok(None) => info!("UTC time: not known yet"),
+        Err(e) => warn!("Cannot read the UTC time: {:?}", e),
     }
 
     if let Some(port) = UDP_PORT.filter(|p| !p.is_empty()) {

@@ -1,5 +1,6 @@
 use crate::bus::Bus;
 use crate::error::SocketError;
+use crate::transport::write_timeout_ms;
 use crate::{Control, EsWifi};
 use core::net::SocketAddr;
 use embassy_sync::channel::DynamicSender;
@@ -14,6 +15,7 @@ where
     pub(crate) adapter: &'a EsWifi<B>,
     pub(crate) control: DynamicSender<'a, Control>,
     pub(crate) connect_timeout: Duration,
+    pub(crate) write_timeout_ms: u16,
     pub(crate) server: bool,
 }
 
@@ -37,6 +39,7 @@ where
             adapter: self,
             control: self.control.sender().into(),
             connect_timeout: Duration::from_secs(60),
+            write_timeout_ms: self.write_timeout_ms.get(),
             server: false,
         };
         socket.connect(remote).await?;
@@ -69,6 +72,28 @@ where
     }
 }
 
+impl<'a, B> EsWifiSocket<'a, B>
+where
+    B: Bus + 'a,
+{
+    /// Set how long one `write` waits for the peer to take the data (command `PY`). The value
+    /// is cut to 1 ms .. 30 s. The default comes from [`EsWifi::set_write_timeout`], else 10 s
+    /// (the module default).
+    ///
+    /// When the peer takes no data in this time, `write` returns `Timeout` about 0.2 s after the
+    /// timeout. The connection is then dead: every later write returns `Timeout` at once, so
+    /// drop the socket. `Timeout` can also mean a connection that was already dead: the reply
+    /// after a module reset or a peer close is not measured. Other sockets wait while a write waits (the adapter is locked).
+    ///
+    /// The module has one value for all sockets, and it also uses it for the connect. So the
+    /// driver sends it before each write that needs another value, and sets 10 s again before
+    /// each connect. A write count is the data that the module took, not the data that the peer
+    /// got. UDP sends do not use this timeout.
+    pub fn set_write_timeout(&mut self, timeout: Duration) {
+        self.write_timeout_ms = write_timeout_ms(timeout);
+    }
+}
+
 impl<'a, B> embedded_io_async::ErrorType for EsWifiSocket<'a, B>
 where
     B: Bus + 'a,
@@ -78,7 +103,10 @@ where
 
 impl embedded_io::Error for SocketError {
     fn kind(&self) -> embedded_io::ErrorKind {
-        embedded_io::ErrorKind::Other
+        match self {
+            SocketError::Timeout => embedded_io::ErrorKind::TimedOut,
+            _ => embedded_io::ErrorKind::Other,
+        }
     }
 }
 
@@ -88,7 +116,7 @@ where
 {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
         let mut adapter = self.adapter.adapter.lock().await;
-        adapter.write(self.handle, buf).await
+        adapter.write(self.handle, buf, self.write_timeout_ms).await
     }
 
     async fn flush(&mut self) -> Result<(), Self::Error> {

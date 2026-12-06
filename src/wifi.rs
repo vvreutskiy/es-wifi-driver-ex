@@ -6,6 +6,10 @@ use crate::{AccessPoint, MAX_ACCESS_POINTS, Security};
 use core::net::{IpAddr, Ipv4Addr};
 use embassy_time::Duration;
 
+/// The smallest `GT` value that is a time: 2023-11-14. Before the module has the time, `GT`
+/// sends its uptime in seconds, which reaches this value only after 53 years.
+const MIN_UTC_SECS: u64 = 1_700_000_000;
+
 impl<B> DriverState<B>
 where
     B: Bus,
@@ -69,6 +73,14 @@ where
         // 0 means that the module is not associated with an access point.
         let rssi = parser::cr_rssi(reply).ok_or(err)?;
         Ok((rssi != 0).then_some(rssi))
+    }
+
+    pub(crate) async fn utc_time(&mut self) -> Result<Option<u64>, SocketError> {
+        let err = SocketError::ReadError;
+        let mut response = [0u8; 32];
+        let reply = self.at(command!(4, "GT"), &mut response, err).await?;
+        let secs = parser::gt_value(reply).ok_or(err)?;
+        Ok((secs >= MIN_UTC_SECS).then_some(secs))
     }
 
     pub(crate) async fn app_info(&mut self) -> Result<crate::AppInfo, SocketError> {

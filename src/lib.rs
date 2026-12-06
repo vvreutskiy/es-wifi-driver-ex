@@ -56,6 +56,8 @@ where
     pub(crate) control: Channel<DriverMutex, Control, 4>,
     /// Bit n is set when the server on socket n has been dropped and not yet stopped.
     pub(crate) stop_pending: Cell<u8>,
+    /// The `PY` value, in ms, that new sockets start with.
+    pub(crate) write_timeout_ms: Cell<u16>,
 }
 
 impl<B> EsWifi<B>
@@ -69,7 +71,15 @@ where
             adapter: LocalMutex::new(state, true),
             control: Channel::new(),
             stop_pending: Cell::new(0),
+            write_timeout_ms: Cell::new(transport::PY_DEFAULT_MS),
         }
+    }
+
+    /// Set the write timeout of the sockets that are opened after this call (TCP, TLS and the
+    /// clients of a listener). See [`EsWifiSocket::set_write_timeout`]. The default is 10 s.
+    pub fn set_write_timeout(&self, timeout: Duration) {
+        self.write_timeout_ms
+            .set(transport::write_timeout_ms(timeout));
     }
 
     /// Open a socket. Waits until `run` has joined the network: before that, the module is not
@@ -125,6 +135,26 @@ where
     /// associated. Returns `ReadError` when the command fails.
     pub async fn rssi(&self) -> Result<Option<i16>, SocketError> {
         self.adapter.lock().await.rssi().await
+    }
+
+    /// Return the UTC time in seconds since 1970-01-01 (command `GT`), at the time of the call
+    /// (pair it with an `Instant` if you keep it), or `None` while the module has no time from
+    /// the internet (the module then sends its uptime in seconds). On the test network the time
+    /// was there at the first call after the join. Waits until `run` has joined the network,
+    /// also after [`EsWifi::disconnect`], until [`EsWifi::rejoin`]. Takes up to about 0.1 s. Returns `ReadError` when
+    /// the command fails or the reply has a bad format.
+    ///
+    /// Do not drop the future: the reply stays in the module and corrupts the next command.
+    pub async fn utc_time(&self) -> Result<Option<u64>, SocketError> {
+        loop {
+            {
+                let mut adapter = self.adapter.lock().await;
+                if adapter.joined {
+                    return adapter.utc_time().await;
+                }
+            }
+            Timer::after(Duration::from_millis(100)).await;
+        }
     }
 
     /// Return the firmware and module information (command `I?`). Waits until `run` has

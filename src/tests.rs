@@ -2,7 +2,7 @@
 
 use crate::bus::Bus;
 use crate::error::{JoinError, SocketError};
-use crate::transport::DriverState;
+use crate::transport::{DriverState, PY_DEFAULT_MS};
 use crate::{AccessPoint, Control, EsWifi, EsWifiUdpBound, EsWifiUdpSocket, Security};
 use core::future::Future;
 use core::net::SocketAddr;
@@ -249,7 +249,7 @@ fn connect_fails_on_an_error_reply() {
 fn write_sends_the_prefix_and_the_data_in_one_transfer() {
     let mut driver = driver(&[OK, b"\r\n5\r\nOK\r\n> "]);
 
-    let len = block_on(driver.write(0, b"hello")).unwrap();
+    let len = block_on(driver.write(0, b"hello", PY_DEFAULT_MS)).unwrap();
 
     assert_eq!(len, 5);
     assert_eq!(sent(&driver)[0], "P0=0\r\n");
@@ -263,7 +263,7 @@ fn write_sends_the_prefix_and_the_data_in_one_transfer() {
 fn write_fails_on_an_error_reply() {
     let mut driver = driver(&[OK, b"\r\n-1\r\nOK\r\n> "]);
 
-    let result = block_on(driver.write(0, b"hello"));
+    let result = block_on(driver.write(0, b"hello", PY_DEFAULT_MS));
 
     assert!(matches!(result, Err(SocketError::WriteError)));
 }
@@ -676,7 +676,7 @@ fn write_sends_each_chunk_from_its_own_part_of_the_buffer() {
         b"\x0D\x0A1\x0D\x0AOK\x0D\x0A> ",
     ]);
 
-    let len = block_on(driver.write(0, &buf)).unwrap();
+    let len = block_on(driver.write(0, &buf, PY_DEFAULT_MS)).unwrap();
 
     assert_eq!(len, 1201);
     let writes = &driver.bus.writes;
@@ -1870,4 +1870,351 @@ fn ping_waits_for_the_join_and_sends_nothing_before() {
 
     assert!(result.is_none());
     assert!(block_on(wifi.adapter.lock()).bus.writes.is_empty());
+}
+
+// Captured from a B-L475E-IOT01A board (firmware C3.5.2.7): `S3` to a peer that takes no data.
+// The bytes are the same as `ERROR`.
+const S3_TIMEOUT: &[u8] = b"\x0D\x0A-1\x0D\x0AERROR\x0D\x0A> ";
+const TCP_CONNECTED: &[u8] =
+    b"\x0D\x0A[TCP  RC] Connecting to 192.168.100.102:8088\x0D\x0AOK\x0D\x0A> ";
+
+/// The reply of an `S3` that took `n` bytes.
+fn s3_reply(n: usize) -> Vec<u8> {
+    format!("\r\n{n}\r\nOK\r\n> ").into_bytes()
+}
+
+#[test]
+fn write_of_an_empty_buffer_sends_nothing() {
+    let mut driver = driver(&[]);
+
+    assert_eq!(block_on(driver.write(0, b"", PY_DEFAULT_MS)).unwrap(), 0);
+
+    assert!(driver.bus.writes.is_empty());
+}
+
+#[test]
+fn write_returns_the_count_that_the_module_sent() {
+    let mut driver = driver(&[OK, &s3_reply(3)]);
+
+    assert_eq!(
+        block_on(driver.write(0, b"hello", PY_DEFAULT_MS)).unwrap(),
+        3
+    );
+}
+
+#[test]
+fn write_stops_after_a_short_count() {
+    let buf = [7u8; 2401];
+    let mut driver = driver(&[OK, &s3_reply(1000)]);
+
+    assert_eq!(
+        block_on(driver.write(0, &buf, PY_DEFAULT_MS)).unwrap(),
+        1000
+    );
+
+    // P0 and one S3: no second S3.
+    assert_eq!(driver.bus.writes.len(), 2);
+}
+
+#[test]
+fn write_caps_a_count_above_the_chunk() {
+    let mut driver = driver(&[OK, &s3_reply(9)]);
+
+    assert_eq!(
+        block_on(driver.write(0, b"hello", PY_DEFAULT_MS)).unwrap(),
+        5
+    );
+}
+
+#[test]
+fn write_returns_timeout_when_the_peer_takes_nothing() {
+    let mut driver = driver(&[OK, S3_TIMEOUT]);
+
+    let result = block_on(driver.write(0, b"hello", PY_DEFAULT_MS));
+
+    assert!(matches!(result, Err(SocketError::Timeout)));
+}
+
+#[test]
+fn write_returns_the_chunks_before_a_timeout() {
+    let buf = [7u8; 1201];
+    let mut driver = driver(&[OK, &s3_reply(1200), S3_TIMEOUT]);
+
+    assert_eq!(
+        block_on(driver.write(0, &buf, PY_DEFAULT_MS)).unwrap(),
+        1200
+    );
+}
+
+#[test]
+fn write_fails_when_a_later_chunk_gets_minus_one() {
+    let buf = [7u8; 1201];
+    let mut driver = driver(&[OK, &s3_reply(1200), b"\r\n-1\r\nOK\r\n> "]);
+
+    let result = block_on(driver.write(0, &buf, PY_DEFAULT_MS));
+
+    assert!(matches!(result, Err(SocketError::WriteError)));
+}
+
+#[test]
+fn write_sends_no_py_for_the_default() {
+    let mut driver = driver(&[OK, SENT_5]);
+
+    block_on(driver.write(0, b"hello", PY_DEFAULT_MS)).unwrap();
+
+    assert_eq!(sent(&driver).len(), 2);
+    assert_eq!(sent(&driver)[0], "P0=0\r\n");
+    assert!(sent(&driver)[1].starts_with("S3=5"));
+}
+
+#[test]
+fn write_sends_py_once_for_a_new_value() {
+    let mut driver = driver(&[OK, OK, SENT_5, OK, SENT_5]);
+
+    block_on(driver.write(0, b"hello", 250)).unwrap();
+    block_on(driver.write(0, b"hello", 250)).unwrap();
+
+    let sent = sent(&driver);
+    assert_eq!(sent[1], "PY=250\x0D\x0A");
+    // The second write sends P0 and S3 only.
+    assert_eq!(sent.len(), 5);
+    assert_eq!(driver.py, 250);
+}
+
+#[test]
+fn write_stops_when_the_module_rejects_py() {
+    let mut driver = driver(&[OK, ERROR]);
+
+    let result = block_on(driver.write(0, b"hello", 250));
+
+    assert!(matches!(result, Err(SocketError::WriteError)));
+    assert_eq!(sent(&driver).len(), 2);
+    assert_eq!(driver.py, 0);
+}
+
+#[test]
+fn connect_sets_the_default_py_before_p6() {
+    let mut driver = driver(&[OK, OK, OK, OK, OK, TCP_CONNECTED]);
+    driver.py = 250;
+    let handle = block_on(driver.socket()).unwrap();
+
+    block_on(driver.connect(handle, "192.168.100.102:8088".parse().unwrap())).unwrap();
+
+    let sent = sent(&driver);
+    assert_eq!(sent[4], "PY=10000\x0D\x0A");
+    assert_eq!(sent[5], "P6=1\x0D\x0A");
+    assert_eq!(driver.py, PY_DEFAULT_MS);
+}
+
+#[test]
+fn connect_fails_when_the_module_rejects_py() {
+    let mut driver = driver(&[OK, OK, OK, OK, ERROR]);
+    driver.py = 250;
+    let handle = block_on(driver.socket()).unwrap();
+
+    let result = block_on(driver.connect(handle, "192.168.100.102:8088".parse().unwrap()));
+
+    assert!(matches!(result, Err(SocketError::ConnectError)));
+    assert_eq!(sent(&driver).len(), 5);
+}
+
+#[test]
+fn tls_connect_sets_the_default_py_before_p6() {
+    let wifi = joined_wifi(&[OK, OK, OK, OK, OK, OK, OK, TLS_OPENED]);
+    block_on(wifi.adapter.lock()).py = 250;
+
+    block_on(wifi.tls_connect(TLS_PEER.parse().unwrap())).unwrap();
+
+    let sent = wifi_sent(&wifi);
+    assert_eq!(sent[6], "PY=10000\x0D\x0A");
+    assert_eq!(sent[7], "P6=1\x0D\x0A");
+}
+
+#[test]
+fn start_restores_the_py_cache() {
+    let mut driver = driver(&[OK]);
+    driver.py = 250;
+
+    block_on(driver.start()).unwrap();
+
+    assert_eq!(driver.py, PY_DEFAULT_MS);
+}
+
+#[test]
+fn udp_send_keeps_minus_one_error_as_write_error() {
+    let wifi = joined_wifi(&[]);
+    let mut socket = udp_client(&wifi);
+    feed(&wifi, &[OK, OK, OK, S3_TIMEOUT]);
+
+    let result = block_on(ConnectedUdp::send(&mut socket, b"hello"));
+
+    assert!(matches!(result, Err(SocketError::WriteError)));
+}
+
+#[test]
+fn socket_takes_the_global_default_and_its_own_value() {
+    use embedded_io_async::Write as _;
+    let wifi = joined_wifi(&[OK, OK, OK, OK, TCP_CONNECTED]);
+    wifi.set_write_timeout(Duration::from_secs(2));
+    let mut socket = block_on(wifi.connect("192.168.100.102:8088".parse().unwrap())).unwrap();
+    let py = |wifi: &EsWifi<Mock>| {
+        wifi_sent(wifi)
+            .into_iter()
+            .filter(|command| command.starts_with("PY="))
+            .collect::<Vec<_>>()
+    };
+
+    feed(&wifi, &[OK, OK, SENT_5]);
+    block_on(socket.write(b"hello")).unwrap();
+    assert_eq!(py(&wifi), ["PY=2000\x0D"]);
+
+    // A long value is cut to 30 s, a short one to 1 ms.
+    feed(&wifi, &[OK, OK, SENT_5]);
+    socket.set_write_timeout(Duration::MAX);
+    block_on(socket.write(b"hello")).unwrap();
+    feed(&wifi, &[OK, OK, SENT_5]);
+    socket.set_write_timeout(Duration::from_micros(500));
+    block_on(socket.write(b"hello")).unwrap();
+    assert_eq!(
+        py(&wifi),
+        ["PY=2000\x0D", "PY=30000\x0D\x0A", "PY=1\x0D\x0A"]
+    );
+}
+
+#[test]
+fn socket_write_all_ends_with_timeout() {
+    use embedded_io_async::Write as _;
+    let wifi = joined_wifi(&[OK, OK, OK, OK, TCP_CONNECTED]);
+    let mut socket = block_on(wifi.connect("192.168.100.102:8088".parse().unwrap())).unwrap();
+    feed(&wifi, &[OK, S3_TIMEOUT]);
+
+    let result = block_on(socket.write_all(b"hello"));
+
+    assert!(matches!(result, Err(SocketError::Timeout)));
+}
+
+#[test]
+fn timeout_has_the_timed_out_kind() {
+    use embedded_io::{Error as _, ErrorKind};
+
+    assert_eq!(SocketError::Timeout.kind(), ErrorKind::TimedOut);
+    assert_eq!(SocketError::WriteError.kind(), ErrorKind::Other);
+}
+
+// Captured from a B-L475E-IOT01A board (firmware C3.5.2.7): the time after the join, and the
+// uptime before.
+const GT_SYNCED: &[u8] = b"\x0D\x0A1796565838\x0D\x0AOK\x0D\x0A> ";
+const GT_UPTIME: &[u8] = b"\x0D\x0A1\x0D\x0AOK\x0D\x0A> ";
+
+#[test]
+fn utc_time_returns_the_time_when_synced() {
+    let mut driver = driver(&[GT_SYNCED]);
+
+    assert_eq!(block_on(driver.utc_time()).unwrap(), Some(1796565838));
+    assert_eq!(sent(&driver), ["GT\x0D\x0A"]);
+}
+
+#[test]
+fn utc_time_returns_none_for_the_uptime() {
+    let mut driver = driver(&[GT_UPTIME, b"\x0D\x0A1699999999\x0D\x0AOK\x0D\x0A> "]);
+
+    assert_eq!(block_on(driver.utc_time()).unwrap(), None);
+    assert_eq!(block_on(driver.utc_time()).unwrap(), None);
+}
+
+#[test]
+fn utc_time_fails_on_an_error_reply() {
+    let mut driver = driver(&[ERROR]);
+
+    assert!(matches!(
+        block_on(driver.utc_time()),
+        Err(SocketError::ReadError)
+    ));
+}
+
+#[test]
+fn utc_time_fails_on_a_bus_error() {
+    let wifi = joined_wifi(&[]);
+
+    assert!(matches!(
+        block_on(wifi.utc_time()),
+        Err(SocketError::ReadError)
+    ));
+}
+
+#[test]
+fn utc_time_waits_for_the_join_and_sends_nothing_before() {
+    let wifi = EsWifi::new(Mock::default());
+
+    let result = within(300, wifi.utc_time());
+
+    assert!(result.is_none());
+    assert!(block_on(wifi.adapter.lock()).bus.writes.is_empty());
+}
+
+#[test]
+fn write_timeout_is_cut_to_the_range() {
+    use crate::transport::write_timeout_ms;
+
+    assert_eq!(write_timeout_ms(Duration::MAX), 30_000);
+    assert_eq!(write_timeout_ms(Duration::from_secs(30)), 30_000);
+    assert_eq!(write_timeout_ms(Duration::from_secs(0)), 1);
+    assert_eq!(write_timeout_ms(Duration::from_micros(500)), 1);
+    assert_eq!(write_timeout_ms(Duration::from_millis(250)), 250);
+}
+
+#[test]
+fn utc_time_accepts_the_smallest_time() {
+    let mut driver = driver(&[b"\x0D\x0A1700000000\x0D\x0AOK\x0D\x0A> "]);
+
+    assert_eq!(block_on(driver.utc_time()).unwrap(), Some(1_700_000_000));
+}
+
+#[test]
+fn write_all_with_a_short_count_then_a_timeout() {
+    use embedded_io_async::Write as _;
+    let wifi = joined_wifi(&[OK, OK, OK, OK, TCP_CONNECTED]);
+    let mut socket = block_on(wifi.connect("192.168.100.102:8088".parse().unwrap())).unwrap();
+    feed(&wifi, &[OK, &s3_reply(3), OK, S3_TIMEOUT]);
+
+    let result = block_on(socket.write_all(b"hello"));
+
+    assert!(matches!(result, Err(SocketError::Timeout)));
+}
+
+#[test]
+fn write_py_survives_a_connect_of_another_socket() {
+    use embedded_io_async::Write as _;
+    let wifi = joined_wifi(&[OK, OK, OK, OK, TCP_CONNECTED]);
+    let peer = "192.168.100.102:8088".parse().unwrap();
+    let mut a = block_on(wifi.connect(peer)).unwrap();
+    a.set_write_timeout(Duration::from_millis(250));
+    feed(&wifi, &[OK, OK, SENT_5]);
+    block_on(a.write(b"hello")).unwrap();
+    // The connect sets 10 s again, so the next write of `a` sends 250 again.
+    feed(&wifi, &[OK, OK, OK, OK, OK, TCP_CONNECTED]);
+    let _b = block_on(wifi.connect(peer)).unwrap();
+    feed(&wifi, &[OK, OK, SENT_5]);
+    block_on(a.write(b"hello")).unwrap();
+
+    let py: Vec<String> = wifi_sent(&wifi)
+        .into_iter()
+        .filter(|command| command.starts_with("PY="))
+        .collect();
+    assert_eq!(py, ["PY=250\r\n", "PY=10000\r\n", "PY=250\r\n"]);
+}
+
+#[test]
+fn accepted_socket_takes_the_global_default() {
+    use embedded_io_async::Write as _;
+    let busy = b"\r\n0,192.168.100.101,8080,0.0.0.0,54885,1,0,1,1,0,1,3000\r\nOK\r\n> ";
+    let wifi = joined_wifi(&[OK, OK, OK, OK, OK, OK, OK, OK, busy]);
+    wifi.set_write_timeout(Duration::from_secs(2));
+    let mut listener = block_on(wifi.listen(8080)).unwrap();
+    let (mut socket, _peer) = block_on(listener.accept(Duration::from_secs(1))).unwrap();
+    feed(&wifi, &[OK, OK, SENT_5]);
+
+    block_on(socket.write(b"hello")).unwrap();
+
+    assert!(wifi_sent(&wifi).contains(&"PY=2000\x0D".to_string()));
 }

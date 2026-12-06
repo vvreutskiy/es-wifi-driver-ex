@@ -2,7 +2,18 @@ use crate::bus::Bus;
 use crate::error::SocketError;
 use crate::parser;
 use crate::socket_pool::SocketPool;
+use embassy_time::Duration;
 use heapless::String;
+
+/// The module default of `PY`, the timeout of the TCP stack (connect and `S3`), in ms.
+pub(crate) const PY_DEFAULT_MS: u16 = 10_000;
+
+/// The `PY` value for a write timeout, in ms. `PY=0` means "no limit": the module hangs on a
+/// stalled write. 30 s stays below the 60 s ready timeout of the bus, so the module answers first.
+pub(crate) fn write_timeout_ms(timeout: Duration) -> u16 {
+    // Clamp before the conversion: `Duration::MAX` overflows `as_millis` at some tick rates.
+    timeout.min(Duration::from_secs(30)).as_millis().max(1) as u16
+}
 
 /// Es-WiFi driver state
 pub(crate) struct DriverState<B: Bus> {
@@ -15,6 +26,8 @@ pub(crate) struct DriverState<B: Bus> {
     /// The local UDP port of each slot, or 0: the remote port of a client (the module takes the
     /// local port from it) or the port of a bound socket. A second socket on a port fails.
     pub(crate) udp_ports: [u16; 4],
+    /// The `PY` value of the module, or 0 when it is not known. The driver never sends 0.
+    pub(crate) py: u16,
 }
 
 impl<B: Bus> DriverState<B> {
@@ -26,6 +39,7 @@ impl<B: Bus> DriverState<B> {
             started: false,
             generation: 0,
             udp_ports: [0; 4],
+            py: PY_DEFAULT_MS,
         }
     }
 
@@ -36,6 +50,8 @@ impl<B: Bus> DriverState<B> {
         self.started = false;
         self.generation = self.generation.wrapping_add(1);
         self.udp_ports = [0; 4];
+        // A reset restores the default.
+        self.py = PY_DEFAULT_MS;
 
         self.bus.reset().await;
 
@@ -116,6 +132,18 @@ impl<B: Bus> DriverState<B> {
                 Err(err)
             }
         }
+    }
+
+    /// Send `PY` only when the module has another value. `PY` is one value for the whole module.
+    pub(crate) async fn set_py<E: Copy>(&mut self, ms: u16, err: E) -> Result<(), E> {
+        if self.py == ms {
+            return Ok(());
+        }
+        // Not known until the module says OK.
+        self.py = 0;
+        self.at_ok(command!(16, "PY={}", ms), err).await?;
+        self.py = ms;
+        Ok(())
     }
 
     /// Send a command and check that the reply is OK. Any failure becomes `err`.

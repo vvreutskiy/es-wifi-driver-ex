@@ -20,7 +20,8 @@ pub enum SocketError {
     ListenError,
     /// The server is not listening anymore, for example after an adapter reset
     AcceptError,
-    /// Timeout waiting for a client, for the end of a TLS handshake, or for a ping reply
+    /// Timeout waiting for a client, for the end of a TLS handshake, for a ping reply, or for a
+    /// write: the peer took no data in time, or the connection is already dead
     Timeout,
     /// The module could not resolve the name, or the request is not supported
     DnsError,

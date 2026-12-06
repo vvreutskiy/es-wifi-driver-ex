@@ -163,6 +163,7 @@ where
                         adapter: self.adapter,
                         control: self.control,
                         connect_timeout: Duration::from_secs(60),
+                        write_timeout_ms: self.adapter.write_timeout_ms.get(),
                         server: true,
                     };
                     return Ok((socket, peer));

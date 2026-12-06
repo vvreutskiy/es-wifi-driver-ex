@@ -7,7 +7,6 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 
 1. Network info and MAC: `C?`, `Z5`.
 2. Static IP and DNS: `C4`, `C6`–`C9`.
-3. Send timeout: `S2=ms` before `S3`.
 
 Lower value:
 - TLS: insecure mode (`P9=0`); real client certificates for mutual TLS (works on the board with the dummy RSA pair).
@@ -15,7 +14,6 @@ Lower value:
 - Multi-client server: `P7`.
 - MQTT: `PM`.
 - Auto-connect and join retry: `CC`, `CB`.
-- UTC time: `GT`.
 - Over-the-air update.
 
 ## Issues
@@ -33,8 +31,9 @@ Lower value:
 - Example: regenerate the certificates in `examples/stm32l4-discovery-kit/tls` with `-days 3650` (`openssl req -x509 ... -days 3650`) because the dummy ones expire on 2027-01-05, write them once with `TLS_WRITE_CERTS=1`, and test an expired server certificate (does the module check the dates?).
 - `PG` writes flash on each call. A same-content rewrite on set 3 answers `Match` (checked on the board), but it is not known whether it skips the write.
 - `PG` of a PEM between 1709 and 1841 bytes is not tested: 1708 works, 1842 hangs the module. `MAX_PEM` is 1708.
-- A TLS or TCP socket after `rejoin` or a reset gives `WriteError`/`ReadError`, and its Drop sends `P6=0` on a dead slot: 3 failed closes reset and rejoin again.
+- A TLS or TCP socket after `rejoin` or a reset gives `WriteError`, `ReadError` or (for a write that gets `-1` + `ERROR`) `Timeout`, and its Drop sends `P6=0` on a dead slot: 3 failed closes reset and rejoin again.
 - Scan: in 2 of about 27 board runs, `F0` sent directly after the module reset got no reply, and `scan` returned `ReadError` after the 60 s READY timeout. The cause is not known. If it occurs again, add a scan timeout that resets the module (as `tls_connect` does), or wait a short time after the reset.
+- A stalled write locks the adapter for up to the write timeout (30 s at most): other sockets, DNS and the close in `run` wait.
 
 ### Verify on hardware
 - TLS, checked on the board (2026-12-06): a verified connect and echo, plain TCP and UDP on the same slots after it, a wrong CA gives `ConnectError`, a wrong name passes, a closed port gives `Timeout` after 10 s and the module rejoins, an odd-length `PG` transfer, and a 1708-byte PEM.
@@ -49,6 +48,8 @@ Lower value:
 - Not checked: the `D0` time when no DNS server answers, and a 64-character host name.
 - `CS`, `CR` and `CD` work on the board (checked 2026-12-05): connected gives `true` and an RSSI of -62 dB, `CD` gives `Ok`, then `false` and `None`, and `rejoin` joins again.
 - Not checked: `system_settings` (`Z?`) on the board while joined. Log it in the client example and compare it with the capture (the capture was made when the module was not joined).
+- Write timeout and UTC time, checked on the board (2026-12-06 spike with temporary firmware, not with the final driver code): a stalled `S3` replies `-1` + `ERROR` after `PY` + 0.1 to 0.2 s, and every later `S3` on that slot fails at once. `PY` is global, survives `P0` and `P6`, and a module reset restores 10000. `PY` is also the TCP connect timeout (dead host: 9963 ms at 10000, 2007 ms at 2000). `GT` is the uptime in seconds before the join and UTC right after it, and the module keeps it after `CD`. `S2` is per slot too, but it has no effect: the driver does not send it.
+- Not checked: the reply of `S3` after a module reset or a peer close (it may be `-1` + `ERROR`, which the driver reports as `Timeout`; board check later), a short `PY` that stays in the module for `D0` and an empty TCP `R0` (the write timeout of an earlier socket applies to them; if they break, add `PY=10000` before them), the effect of `PY` on the TLS handshake (the driver sends 10 s before it, as before), a stalled TLS write, and `GT` when joined without internet access.
 - Scan and ping, checked on the board (2026-12-06): `F0` before the join and after a failed join, 10 to 23 access points in a reply of up to 1877 bytes, an empty scan, `T0` to a live host, to a dead address (`Timeout` after about 1 s) and before the join (`ERROR`), and `C3` 0 to 5 on a WPA2 AES network.
 - Driver scan and ping, checked on the board with commit 4e4a519 (2026-12-06): `scan` before the join (10 access points in about 2.4 s), after a wrong-PSK join failure, after `disconnect`, and while a TCP socket is open; `ping` to a live host (2 ms, one echo request in tcpdump) and to two dead addresses (`Timeout` after 1.03 s, then the module works); `Security` 3 and 4 join, 0, 1, 2 and 5 give `Join(UnableToAssociate)`.
 - Not checked: a join with WEP and with an open network (`Security::Wep`, `Security::Open`). A phone hotspot set to open could test it.

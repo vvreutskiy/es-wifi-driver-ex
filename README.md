@@ -19,6 +19,8 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 * Wi-Fi scan: `EsWifi::scan` (command `F0`). It returns the 10 strongest access points, also before the join
 * All security types of the module (`C3=0..5`): the `security` parameter of `EsWifi::run` (see Security types)
 * Ping, IPv4: `EsWifi::ping` (commands `T0` to `T3`), one ping per call
+* Write timeout: `EsWifi::set_write_timeout` (default for new sockets) and `EsWifiSocket::set_write_timeout` (command `PY`), 1 ms to 30 s, default 10 s
+* UTC time: `EsWifi::utc_time` (command `GT`), in seconds since 1970
 * Logging with `defmt` or `log` (feature `defmt` or `log`; use one of them)
 * Full async support, based on `embassy` libraries
 
@@ -34,6 +36,18 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 
 * `scan` works as soon as `run` has reset the module: before the join, after a failed join, and after `disconnect`. A scan takes about 2 s and holds the adapter lock. The order of the access points changes from scan to scan.
 * `ping` waits for the join. A ping to a host that does not answer returns `Timeout` after about 1 s. The first ping to a host can time out once: ping again.
+
+## Write timeout and UTC time
+
+Checked on the board (firmware C3.5.2.7):
+
+* A write that the peer does not take returns `Timeout` about 0.2 s after the timeout. The connection is then dead: every later write returns `Timeout` at once. Drop the socket. The other commands still work.
+* The module counts data as written when it takes it, not when the peer gets it. In a test the module reported 5011 bytes and the peer got 1012.
+* `PY` is one value for the whole module, and it is also the connect timeout. The driver sends the socket value before a write that needs it, and 10 s before each connect. `S2`, the write timeout in the manual, has no effect on this firmware: the driver does not send it.
+* `PY` does not bound UDP sends. TLS writes use the same path as TCP; a stalled TLS peer is not checked.
+* A stalled write locks the adapter until it ends: other sockets wait.
+* `utc_time` returns the UTC time from the internet. On the test network it was there right after the join. Before that, it returns `None`.
+* Do not put `with_timeout` around a write: a dropped write future corrupts the next command.
 
 ## TLS limits
 

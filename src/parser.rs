@@ -140,6 +140,8 @@ pub(crate) fn close_response(i: &[u8]) -> IResult<&[u8], CloseResponse> {
 pub(crate) enum WriteResponse {
     Ok(usize),
     Error,
+    /// The peer did not take the data within the `PY` time.
+    Timeout,
 }
 
 fn write_ok(i: &[u8]) -> IResult<&[u8], WriteResponse> {
@@ -160,8 +162,15 @@ fn write_error(i: &[u8]) -> IResult<&[u8], WriteResponse> {
     Ok((i, WriteResponse::Error))
 }
 
+/// The reply of an `S3` that the peer did not take within `PY` ms. Every later `S3` on the dead
+/// connection gets the same reply.
+fn write_timeout(i: &[u8]) -> IResult<&[u8], WriteResponse> {
+    let (i, _) = tag(&b"\x0D\x0A-1\x0D\x0AERROR\x0D\x0A> "[..]).parse(i)?;
+    Ok((i, WriteResponse::Timeout))
+}
+
 pub(crate) fn write_response(i: &[u8]) -> IResult<&[u8], WriteResponse> {
-    alt((write_ok, write_error)).parse(i)
+    alt((write_ok, write_error, write_timeout)).parse(i)
 }
 
 #[derive(Debug)]
@@ -318,6 +327,16 @@ pub(crate) fn cs_status(reply: &[u8]) -> Option<bool> {
 /// Parse the reply of `CR`: the RSSI in dB, or 0 when no access point is associated.
 pub(crate) fn cr_rssi(reply: &[u8]) -> Option<i16> {
     core::str::from_utf8(value_line(reply)?).ok()?.parse().ok()
+}
+
+/// Parse the reply of `GT`: one number, such as `\x0D\x0A1796565838\x0D\x0AOK\x0D\x0A> `.
+pub(crate) fn gt_value(reply: &[u8]) -> Option<u64> {
+    let line = value_line(reply)?;
+    // `parse` alone would accept a sign.
+    if line.is_empty() || !line.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    z_number(line)
 }
 
 /// Parse the reply of `D0`: one IPv4 address and nothing else, such as
@@ -573,6 +592,45 @@ mod tests {
         assert_eq!(super::cr_rssi(b"\r\n0\r\nOK\r\n> "), Some(0));
         assert_eq!(super::cr_rssi(b"\r\nabc\r\nOK\r\n> "), None);
         assert_eq!(super::cr_rssi(b"\r\n-1\r\nERROR\r\n> "), None);
+    }
+
+    // Captured from a B-L475E-IOT01A board (firmware C3.5.2.7): `S3` to a peer that takes no data.
+    #[test]
+    fn test_write_response_timeout() {
+        assert!(matches!(
+            super::write_response(b"\x0D\x0A-1\x0D\x0AERROR\x0D\x0A> "),
+            Ok((_, super::WriteResponse::Timeout))
+        ));
+        assert!(matches!(
+            super::write_response(b"\x0D\x0A-1\x0D\x0AOK\x0D\x0A> "),
+            Ok((_, super::WriteResponse::Error))
+        ));
+    }
+
+    // `GT` replies, captured from the same board: the time after the join, and the uptime before.
+    #[test]
+    fn test_gt_value() {
+        assert_eq!(
+            super::gt_value(b"\x0D\x0A1796565838\x0D\x0AOK\x0D\x0A> "),
+            Some(1796565838)
+        );
+        assert_eq!(super::gt_value(b"\x0D\x0A1\x0D\x0AOK\x0D\x0A> "), Some(1));
+        assert_eq!(super::gt_value(b"\x0D\x0A0\x0D\x0AOK\x0D\x0A> "), Some(0));
+    }
+
+    #[test]
+    fn test_gt_value_rejects_bad_replies() {
+        let bad: [&[u8]; 6] = [
+            b"\x0D\x0A-1\x0D\x0AERROR\x0D\x0A> ",
+            b"\x0D\x0A\x0D\x0AOK\x0D\x0A> ",
+            b"\x0D\x0A-5\x0D\x0AOK\x0D\x0A> ",
+            b"\x0D\x0A+5\x0D\x0AOK\x0D\x0A> ",
+            b"\x0D\x0A12a\x0D\x0AOK\x0D\x0A> ",
+            b"\x0D\x0A123456789012345678901\x0D\x0AOK\x0D\x0A> ",
+        ];
+        for reply in bad {
+            assert_eq!(super::gt_value(reply), None, "{reply:?}");
+        }
     }
 
     // The D0 replies were captured from a B-L475E-IOT01A board (firmware C3.5.2.7), joined.

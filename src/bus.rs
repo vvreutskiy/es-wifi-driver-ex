@@ -91,7 +91,7 @@ where
         }
     }
 
-    /// Change how long to wait for the ready pin. Keep it above the join time.
+    /// Change how long to wait for the ready pin. Keep it above the join time and the write timeout.
     pub fn with_ready_timeout(mut self, timeout: Duration) -> Self {
         self.ready_timeout = timeout;
         self

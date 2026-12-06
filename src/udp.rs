@@ -127,7 +127,8 @@ where
         self.at_ok(command!(32, "P3={}", remote.ip()), err).await?;
         self.at_ok(command!(16, "P4={}", remote.port()), err)
             .await?;
-        if self.s3(data).await? == data.len() {
+        // A `-1` reply is a write error here: `PY` does not bound a UDP send.
+        if self.s3(data).await.map_err(|_| err)? == data.len() {
             Ok(())
         } else {
             Err(err)
