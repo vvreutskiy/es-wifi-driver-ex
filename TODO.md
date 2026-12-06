@@ -34,6 +34,7 @@ Lower value:
 - `PG` writes flash on each call. A same-content rewrite on set 3 answers `Match` (checked on the board), but it is not known whether it skips the write.
 - `PG` of a PEM between 1709 and 1841 bytes is not tested: 1708 works, 1842 hangs the module. `MAX_PEM` is 1708.
 - A TLS or TCP socket after `rejoin` or a reset gives `WriteError`/`ReadError`, and its Drop sends `P6=0` on a dead slot: 3 failed closes reset and rejoin again.
+- Scan: in 2 of about 27 board runs, `F0` sent directly after the module reset got no reply, and `scan` returned `ReadError` after the 60 s READY timeout. The cause is not known. If it occurs again, add a scan timeout that resets the module (as `tls_connect` does), or wait a short time after the reset.
 
 ### Verify on hardware
 - TLS, checked on the board (2026-12-06): a verified connect and echo, plain TCP and UDP on the same slots after it, a wrong CA gives `ConnectError`, a wrong name passes, a closed port gives `Timeout` after 10 s and the module rejoins, an odd-length `PG` transfer, and a 1708-byte PEM.
@@ -49,8 +50,9 @@ Lower value:
 - `CS`, `CR` and `CD` work on the board (checked 2026-12-05): connected gives `true` and an RSSI of -62 dB, `CD` gives `Ok`, then `false` and `None`, and `rejoin` joins again.
 - Not checked: `system_settings` (`Z?`) on the board while joined. Log it in the client example and compare it with the capture (the capture was made when the module was not joined).
 - Scan and ping, checked on the board (2026-12-06): `F0` before the join and after a failed join, 10 to 23 access points in a reply of up to 1877 bytes, an empty scan, `T0` to a live host, to a dead address (`Timeout` after about 1 s) and before the join (`ERROR`), and `C3` 0 to 5 on a WPA2 AES network.
+- Driver scan and ping, checked on the board with commit 4e4a519 (2026-12-06): `scan` before the join (10 access points in about 2.4 s), after a wrong-PSK join failure, after `disconnect`, and while a TCP socket is open; `ping` to a live host (2 ms, one echo request in tcpdump) and to two dead addresses (`Timeout` after 1.03 s, then the module works); `Security` 3 and 4 join, 0, 1, 2 and 5 give `Join(UnableToAssociate)`.
 - Not checked: a join with WEP and with an open network (`Security::Wep`, `Security::Open`). A phone hotspot set to open could test it.
-- Not checked: a scan with a non-ASCII SSID (a name that is not UTF-8 is skipped), a scan while a TCP connection is open, a ping while a socket is open, and the `F1`, `F2` and `F4` filters.
+- Not checked: the bus drain on the board (a scan reply larger than the buffer; test with a temporary 256-byte scan buffer), a scan with a non-ASCII SSID (a name that is not UTF-8 is skipped), a ping while a socket is open, and the `F1`, `F2` and `F4` filters.
 - Not checked: the first ping to a live host timed out twice in 1 of 6 board runs (the request left the module about 0.95 s late; maybe the ARP lookup). The next pings worked. `ping` says so in its doc.
 - Not checked: the raw reply bytes, what `CD` does to open client sockets, and whether the module joins again by itself after `CD` (the `CC` auto-connect mode).
 
