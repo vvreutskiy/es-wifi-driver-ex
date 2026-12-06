@@ -102,5 +102,4 @@ From the review of the Zephyr `eswifi` driver and ST `es_wifi.c` (2026-12-05), r
 - End of stream on read. After a module error on `R0` (reply `-1`), close the socket and return `Ok(0)`. This also fixes the "read on a closed client" issue.
 - Reject a carriage return character in the SSID and the password in `join`. It would inject a command. Zephyr has the same gap.
 
-- Put TLS, UDP, scan, and ping behind Cargo features to save flash.
 - Make `Bus::reset` return an error instead of a panic when a reset or wakeup pin fails.
