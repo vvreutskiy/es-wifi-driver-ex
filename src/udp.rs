@@ -1,7 +1,7 @@
 use crate::bus::Bus;
 use crate::error::SocketError;
 use crate::transport::DriverState;
-use crate::{Control, EsWifi, parser};
+use crate::{parser, Control, EsWifi};
 use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use embassy_sync::channel::DynamicSender;
 use embassy_time::{Duration, Timer};
@@ -38,7 +38,8 @@ where
 {
     /// Open a UDP client. Returns the handle.
     pub(crate) async fn udp_connect(&mut self, remote: SocketAddrV4) -> Result<u8, SocketError> {
-        // A second client with the same port fails in the module and can block it.
+        // A second client with the same port, or a client on the port of a bound socket, fails
+        // in the module and can block it.
         if self.udp_ports.contains(&remote.port()) {
             return Err(SocketError::ConnectError);
         }
@@ -67,20 +68,29 @@ where
         self.at_ok(command!(8, "P0={}", handle), err).await?;
         self.at_ok(command!(8, "P1=1"), err).await?;
         self.at_ok(command!(32, "P3={}", remote.ip()), err).await?;
-        self.at_ok(command!(16, "P4={}", remote.port()), err).await?;
+        self.at_ok(command!(16, "P4={}", remote.port()), err)
+            .await?;
         let reply = self.at(command!(8, "P6=1"), &mut response, err).await?;
         // The module opens the local port that is equal to the remote port.
         if parser::udp_opened(reply) != Some(remote.port()) {
             return Err(err);
         }
-        self.at_ok(command!(16, "R2={}", READ_TIMEOUT_MS), err).await
+        self.at_ok(command!(16, "R2={}", READ_TIMEOUT_MS), err)
+            .await
     }
 
     /// Start a UDP server. Returns the handle.
     pub(crate) async fn udp_bind(&mut self, port: u16) -> Result<u8, SocketError> {
+        // The port is used by a client or by another bound socket.
+        if self.udp_ports.contains(&port) {
+            return Err(SocketError::ListenError);
+        }
         let handle = self.socket_pool.try_open().ok_or(SocketError::OpenError)?;
         match self.udp_server_setup(handle, port).await {
-            Ok(()) => Ok(handle),
+            Ok(()) => {
+                self.udp_ports[handle as usize] = port;
+                Ok(handle)
+            }
             Err(e) => {
                 self.stop_server(handle).await;
                 Err(e)
@@ -98,7 +108,8 @@ where
         if !parser::udp_server_started(reply) {
             return Err(err);
         }
-        self.at_ok(command!(16, "R2={}", READ_TIMEOUT_MS), err).await
+        self.at_ok(command!(16, "R2={}", READ_TIMEOUT_MS), err)
+            .await
     }
 
     /// Send one datagram. `P3` is set each time, because `D0` can change it.
@@ -114,7 +125,8 @@ where
         }
         self.at_ok(command!(8, "P0={}", handle), err).await?;
         self.at_ok(command!(32, "P3={}", remote.ip()), err).await?;
-        self.at_ok(command!(16, "P4={}", remote.port()), err).await?;
+        self.at_ok(command!(16, "P4={}", remote.port()), err)
+            .await?;
         if self.s3(data).await? == data.len() {
             Ok(())
         } else {
@@ -348,12 +360,15 @@ where
     ) -> Result<(), Self::Error> {
         let err = SocketError::WriteError;
         let remote = remote_v4(remote).ok_or(err)?;
-        if !local_ok(local, self.port) || !self.has_received {
+        if !local_ok(local, self.port) {
             return Err(err);
         }
         let mut adapter = self.adapter.adapter.lock().await;
         if adapter.generation != self.generation {
             return Err(SocketError::SocketClosed);
+        }
+        if !self.has_received {
+            return Err(err);
         }
         adapter.udp_send(self.handle, remote, data).await
     }

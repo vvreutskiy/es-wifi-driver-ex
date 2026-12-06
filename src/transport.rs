@@ -10,8 +10,8 @@ pub(crate) struct DriverState<B: Bus> {
     pub(crate) socket_pool: SocketPool,
     pub(crate) joined: bool,
     pub(crate) generation: u32,
-    /// The remote port of the UDP client in each slot, or 0. The module takes the local port of a
-    /// client from the remote port, and a second client with the same port fails.
+    /// The local UDP port of each slot, or 0: the remote port of a client (the module takes the
+    /// local port from it) or the port of a bound socket. A second socket on a port fails.
     pub(crate) udp_ports: [u16; 4],
 }
 

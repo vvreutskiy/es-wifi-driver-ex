@@ -44,6 +44,7 @@ where
     }
 
     pub(crate) async fn stop_server(&mut self, handle: u8) {
+        self.udp_ports[handle as usize] = 0;
         let err = SocketError::CloseError;
         let stopped = async {
             self.at_ok(command!(8, "P0={}", handle), err).await?;
