@@ -37,6 +37,7 @@ Lower value:
 - `R2=100` stays on the slot, so a TCP socket that later takes the slot reads with a 100 ms timeout (src/tcp.rs never sends R2; consider sending R2 in TCP connect).
 - `P6=0` for a UDP client dropped after `disconnect()` or a reset: if the module replies ERROR, `run` retries 3 times, then resets and rejoins.
 - Two bound UDP sockets at the same time.
+- UDP example, not checked: the loop that binds again after a failed bind or receive (does it leak a slot or give `OpenError`?), and that the 128 bytes sent back for a 1000-byte datagram equal the first 128 bytes of it (the board run checked only the length).
 - UDP: a `Control::Close` that is lost because the channel is full leaks the slot of a connected socket. `Drop` uses `try_send`.
 - Not checked: the `D0` time when no DNS server answers, and a 64-character host name.
 - `CS`, `CR` and `CD` work on the board (checked 2026-12-05): connected gives `true` and an RSSI of -62 dB, `CD` gives `Ok`, then `false` and `None`, and `rejoin` joins again.
