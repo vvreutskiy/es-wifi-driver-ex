@@ -10,10 +10,9 @@ use embassy_time::{Duration, Timer, with_timeout};
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The largest PEM that `set_tls_credentials` takes, without the NUL that the driver adds.
-/// An RSA-2048 key PEM has about 1680 bytes, and 1688 bytes in one transfer worked on the board.
-/// Above 1688 is not tested.
-// shortcut: one 2 KB buffer for one transfer, change to a 2-part write if the stack is short.
-pub(crate) const MAX_PEM: usize = 2047;
+/// The largest PEM that worked on the board. A CA PEM of 1842 bytes got no reply and hung the
+/// module until a reset. An RSA-2048 key PEM has about 1680 bytes.
+pub(crate) const MAX_PEM: usize = 1708;
 
 /// A PEM text of 1 to `MAX_PEM` bytes. A DER file would be written to the flash and fail only
 /// at connect.
@@ -104,18 +103,19 @@ where
     /// - `key`: the key of `cert`. It must be RSA-2048 (`BEGIN RSA PRIVATE KEY`): an EC key makes
     ///   every connect fail. The server does not have to ask for the client certificate.
     ///
-    /// Each PEM has 1 to 2047 bytes and starts with `-----BEGIN `. A bad PEM returns
+    /// Each PEM has 1 to 1708 bytes and starts with `-----BEGIN `. A bad PEM returns
     /// `CertificateError` at once, also when the network is not joined, and nothing is sent.
     /// After that the call waits until `run` has joined the network. It stops at the first write
     /// that the module refuses and returns `CertificateError`; a bus failure returns `WriteError`.
     /// A failure after the first write leaves set 3 mixed (the new CA with the old certificate
     /// and key): call the function again.
-    /// The module does not check the PEM text here, but at `tls_connect`. A PEM above 1688 bytes
-    /// is not tested on the board.
+    /// The module does not check the PEM text here, but at `tls_connect`. A PEM of 1842 bytes or
+    /// more hangs the module (checked on the board), so the limit is 1708 bytes, the largest that
+    /// worked.
     ///
-    /// Set 3 is the only set that can be written again: sets 0 to 2 are write-once. The call
-    /// writes flash each time (it is not known if the module skips an identical write), so call
-    /// it only when the files change. The certificates stay in the module after a reset.
+    /// Set 3 is the only set that can be written again: sets 0 to 2 are write-once. An identical
+    /// rewrite answers `Match`, but it is not known if the module then skips the flash write, so
+    /// call the function only when the files change. The certificates stay in the module after a reset.
     ///
     /// The adapter is locked for the three writes (about 1.5 s). Do not drop the future (for
     /// example with `with_timeout`): the reply stays in the module and corrupts the next command.

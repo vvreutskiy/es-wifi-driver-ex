@@ -1395,7 +1395,7 @@ fn set_tls_credentials_takes_the_largest_pem() {
     assert_eq!(writes.len(), 3);
     assert_eq!(
         writes[0][0],
-        [&b"PG=3,0,2048\x0D"[..], &big, b"\x00"].concat()
+        [&b"PG=3,0,1709\x0D"[..], &big, b"\x00"].concat()
     );
 }
 

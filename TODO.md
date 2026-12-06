@@ -33,11 +33,13 @@ Lower value:
 - TLS: the module sends no SNI and checks no host name; P-384 and RSA servers fail (C3.5.2.7).
 - TLS: `P6=1` to a closed port, or a server handshake of about 1 KB or more, hangs the module; the driver resets it after 10 s. Find a way to detect a closed port first.
 - Example: regenerate the certificates in `examples/stm32l4-discovery-kit/tls` with `-days 3650` (`openssl req -x509 ... -days 3650`) because the dummy ones expire on 2027-01-05, write them once with `TLS_WRITE_CERTS=1`, and test an expired server certificate (does the module check the dates?).
-- `PG` writes flash on each call; a same-content rewrite on set 3 is not known to skip the write.
+- `PG` writes flash on each call. A same-content rewrite on set 3 answers `Match` (checked on the board), but it is not known whether it skips the write.
+- `PG` of a PEM between 1709 and 1841 bytes is not tested: 1708 works, 1842 hangs the module. `MAX_PEM` is 1708.
 - A TLS or TCP socket after `rejoin` or a reset gives `WriteError`/`ReadError`, and its Drop sends `P6=0` on a dead slot: 3 failed closes reset and rejoin again.
 
 ### Verify on hardware
-- TLS, not checked: a PEM of odd length through `PG` (the bus pads an odd transfer with an LF; no connect has verified it), a PEM above 1688 bytes through `set_tls_credentials`, a TLS write of 1200 bytes, and TLS and UDP sockets at the same time.
+- TLS, checked on the board (2026-12-06): a verified connect and echo, plain TCP and UDP on the same slots after it, a wrong CA gives `ConnectError`, a wrong name passes, a closed port gives `Timeout` after 10 s and the module rejoins, an odd-length `PG` transfer, and a 1708-byte PEM.
+- TLS, not checked: two TLS connects in one run, a TLS write of 1200 bytes, and TLS and UDP sockets at the same time.
 - UDP, not checked: datagrams of 1461 to 1471 bytes (`R1=1472` fails, `R1=1460` works), all 4 slots in use, a TCP listener and a UDP bound socket together, and what the open UDP sockets do after `rejoin` or a reset.
 - UDP: a second connected socket with the same remote port fails in the module and can block it (checked on the board). The driver refuses it (`ConnectError`).
 - `R2=100` stays on the slot, so a TCP socket that later takes the slot reads with a 100 ms timeout (src/tcp.rs never sends R2; consider sending R2 in TCP connect).
