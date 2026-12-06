@@ -2473,3 +2473,19 @@ fn network_info_fails_on_bad_replies() {
         assert!(matches!(block_on(driver.network_info()), Err(SocketError::ReadError)));
     }
 }
+
+#[test]
+fn network_info_maps_a_bus_error() {
+    let mut driver = driver(&[]);
+
+    assert!(matches!(block_on(driver.network_info()), Err(SocketError::ReadError)));
+}
+
+#[test]
+fn network_info_waits_for_the_module_start_and_sends_nothing_before() {
+    let wifi = EsWifi::new(Mock::default());
+    feed(&wifi, &[C_DHCP]);
+
+    assert!(within(300, wifi.network_info()).is_none());
+    assert!(wifi_sent(&wifi).is_empty());
+}

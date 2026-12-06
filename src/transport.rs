@@ -129,8 +129,8 @@ impl<B: Bus> DriverState<B> {
         match self.send(command.as_bytes(), response).await {
             Ok(reply) => Ok(reply),
             Err(_) => {
-                // Every command starts with 2 ASCII letters.
-                debug!("AT command failed: {:?}", &command.as_str()[..2]);
+                // Only the command name: the arguments can hold the PSK (C2).
+                debug!("AT command failed: {:?}", command.get(..2).unwrap_or(""));
                 Err(err)
             }
         }

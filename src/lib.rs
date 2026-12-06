@@ -293,7 +293,8 @@ where
     /// Returns when a join fails. The module resets its IP settings to DHCP at each reset, so
     /// the driver sends `ip_config` again at each join (after [`EsWifi::rejoin`] and after a
     /// module reset). An invalid [`StaticIp`] gives `Join(InvalidIpConfig)`, and the driver
-    /// sends nothing to the module.
+    /// sends nothing to the module. The module is then not reset: `scan`, `mac` and
+    /// `network_info` wait.
     pub async fn run(
         &self,
         ssid: &str,

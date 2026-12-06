@@ -41,7 +41,8 @@ pub enum JoinError {
     Unknown,
     /// Error associating to AP
     UnableToAssociate,
-    /// The static IP settings are not valid, or the module rejected an IP setting (commands `C4`, `C6` to `CA`)
+    /// The static IP settings are not valid, or the module rejected an IP setting (commands `C4`, `C6` to `CA`),
+    /// or the bus failed on these commands
     InvalidIpConfig,
 }
 
