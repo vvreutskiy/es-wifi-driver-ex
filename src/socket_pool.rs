@@ -46,6 +46,12 @@ impl SocketPool {
         }
     }
 
+    /// Bit n is set when slot n is not closed.
+    pub(crate) fn in_use(&self) -> u8 {
+        let sockets = self.sockets.borrow();
+        (0..4).fold(0, |m, i| m | u8::from(sockets[i] != SocketState::Closed) << i)
+    }
+
     /// Take a free slot, or return `None` at once when all slots are in use.
     pub(crate) fn try_open(&self) -> Option<u8> {
         let mut sockets = self.sockets.borrow_mut();

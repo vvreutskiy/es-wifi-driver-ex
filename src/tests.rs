@@ -3149,17 +3149,24 @@ fn a_session_from_before_a_reset_is_closed_without_a_command_and_a_new_one_works
 #[test]
 fn a_close_retry_does_not_hit_a_new_owner() {
     let wifi = joined_wifi(&[]);
-    drop(udp_client(&wifi));
-    // The join, the failed close, the close that works, then the connect of a new owner.
-    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED, OK, ERROR, OK, CLOSED]);
-    feed(&wifi, &[OK, OK, OK, OK, UDP_OPENED, OK]);
+    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED]);
     let stack = &wifi;
 
     let result = within(
         3000,
         select(
             wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp),
-            UdpStack::connect(&stack, ECHO.parse().unwrap()),
+            async {
+                // The client is younger than the reset: its close is a real one.
+                Timer::after(Duration::from_millis(100)).await;
+                let client = udp_client(&wifi);
+                // The failed close, the close that works, then the connect of a new owner.
+                feed(&wifi, &[OK, ERROR, OK, CLOSED]);
+                feed(&wifi, &[OK, OK, OK, OK, UDP_OPENED, OK]);
+                drop(client);
+                Timer::after(Duration::from_millis(10)).await;
+                UdpStack::connect(&stack, ECHO.parse().unwrap()).await
+            },
         ),
     );
 
@@ -3174,18 +3181,29 @@ fn a_close_retry_does_not_hit_a_new_owner() {
 #[test]
 fn a_drop_with_a_full_channel_is_closed_by_run() {
     let wifi = joined_wifi(&[]);
-    let client = udp_client(&wifi);
-    for _ in 0..4 {
-        assert!(wifi.control.try_send(Control::Sweep).is_ok());
-    }
-    assert!(wifi.control.try_send(Control::Sweep).is_err());
+    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED]);
 
-    drop(client);
+    let result = within(
+        1000,
+        select(
+            wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp),
+            async {
+                // The client is younger than the reset: its close is a real one.
+                Timer::after(Duration::from_millis(100)).await;
+                let client = udp_client(&wifi);
+                feed(&wifi, &[OK, CLOSED]);
+                for _ in 0..4 {
+                    assert!(wifi.control.try_send(Control::Sweep).is_ok());
+                }
+                assert!(wifi.control.try_send(Control::Sweep).is_err());
+                drop(client);
+                assert_eq!(wifi.close_pending.get(), 1);
+                Timer::after(Duration::from_millis(200)).await;
+            },
+        ),
+    );
 
-    assert_eq!(wifi.close_pending.get(), 1);
-    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED, OK, CLOSED]);
-    let run = wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp);
-    assert!(within(500, run).is_none());
+    assert!(matches!(result, Some(Either::Second(()))));
     assert_eq!(wifi.close_pending.get(), 0);
     assert!(wifi_sent(&wifi).iter().any(|c| c == "P6=0\x0D\x0A"));
     assert_eq!(block_on(wifi.adapter.lock()).socket_pool.try_open(), Some(0));
@@ -3194,16 +3212,17 @@ fn a_drop_with_a_full_channel_is_closed_by_run() {
 #[test]
 fn a_drop_while_run_waits_is_closed() {
     let wifi = joined_wifi(&[]);
-    let client = udp_client(&wifi);
-    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED, OK, CLOSED]);
+    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED]);
 
     let result = within(
         1000,
         select(
             wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp),
             async {
-                // `run` has joined and waits in `control.receive()`.
+                // `run` has joined and waits in `control.receive()`. The client is younger than the reset.
                 Timer::after(Duration::from_millis(100)).await;
+                let client = udp_client(&wifi);
+                feed(&wifi, &[OK, CLOSED]);
                 drop(client);
                 Timer::after(Duration::from_millis(200)).await;
             },
@@ -3218,8 +3237,7 @@ fn a_drop_while_run_waits_is_closed() {
 #[test]
 fn a_call_waits_for_the_reset_after_3_failed_closes() {
     let wifi = joined_wifi(&[]);
-    let client = udp_client(&wifi);
-    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED, ERROR, ERROR, ERROR]);
+    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED]);
     let stack = &wifi;
 
     let result = within(
@@ -3228,6 +3246,8 @@ fn a_call_waits_for_the_reset_after_3_failed_closes() {
             wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp),
             async {
                 Timer::after(Duration::from_millis(100)).await;
+                let client = udp_client(&wifi);
+                feed(&wifi, &[ERROR, ERROR, ERROR]);
                 drop(client);
                 // The call waits for the adapter lock during the close tries.
                 Timer::after(Duration::from_millis(10)).await;
@@ -3333,4 +3353,36 @@ fn listen_returns_open_error_when_all_slots_are_in_use() {
 
     assert!(matches!(result, Some(Err(SocketError::OpenError))));
     assert!(wifi_sent(&wifi).is_empty());
+}
+
+#[test]
+fn a_socket_dropped_after_a_reset_is_freed_without_commands() {
+    let wifi = joined_wifi(&[]);
+    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED]);
+
+    let result = within(
+        1000,
+        select(
+            wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp),
+            async {
+                Timer::after(Duration::from_millis(100)).await;
+                feed(&wifi, &[OK, OK, OK, OK, TCP_CONNECTED]);
+                let socket = wifi.connect("192.168.100.102:8088".parse().unwrap()).await.unwrap();
+                // The reset ends the socket in the module.
+                feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED]);
+                wifi.rejoin().await;
+                Timer::after(Duration::from_millis(100)).await;
+                drop(socket);
+                Timer::after(Duration::from_millis(200)).await;
+            },
+        ),
+    );
+
+    assert!(matches!(result, Some(Either::Second(()))));
+    assert_eq!(wifi.close_pending.get(), 0);
+    assert!(!wifi_sent(&wifi).iter().any(|c| c == "P6=0\x0D\x0A"));
+    let adapter = block_on(wifi.adapter.lock());
+    assert_eq!(adapter.bus.resets, 2);
+    assert_eq!(adapter.stale, 0);
+    assert_eq!(adapter.socket_pool.try_open(), Some(0));
 }

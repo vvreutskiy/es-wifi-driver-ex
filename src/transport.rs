@@ -31,6 +31,9 @@ pub(crate) struct DriverState<B: Bus> {
     /// The slot that can hold an MQTT session in the module, and the generation of the connect.
     /// `close` clears it. A reset does not clear it: the sweep in `run` does.
     pub(crate) mqtt: Option<(u8, u32)>,
+    /// Bit n is set when slot n was in use at the last reset: the module has forgotten it, so
+    /// `close` frees it with no command. `socket` clears the bit.
+    pub(crate) stale: u8,
 }
 
 impl<B: Bus> DriverState<B> {
@@ -44,6 +47,7 @@ impl<B: Bus> DriverState<B> {
             udp_ports: [0; 4],
             py: PY_DEFAULT_MS,
             mqtt: None,
+            stale: 0,
         }
     }
 
@@ -54,6 +58,7 @@ impl<B: Bus> DriverState<B> {
         self.started = false;
         self.generation = self.generation.wrapping_add(1);
         self.udp_ports = [0; 4];
+        self.stale = self.socket_pool.in_use();
         // A reset restores the default.
         self.py = PY_DEFAULT_MS;
         // `mqtt` stays: the module forgets the session, but the sweep in `run` must still close
@@ -112,6 +117,7 @@ impl<B: Bus> DriverState<B> {
 
     pub(crate) fn socket(&mut self) -> Result<u8, SocketError> {
         let h = self.socket_pool.try_open().ok_or(SocketError::OpenError)?;
+        self.stale &= !(1 << h);
         trace!("Opened socket {}", h);
         Ok(h)
     }

@@ -214,11 +214,13 @@ where
     pub(crate) async fn close(&mut self, handle: u8) -> Result<(), SocketError> {
         trace!("Closing connection for {}", handle);
         let mqtt_slot = self.mqtt.filter(|&(slot, _)| slot == handle);
-        if let Some((_, generation)) = mqtt_slot
-            && generation != self.generation
-        {
-            self.mqtt = None;
-            // A reset ended the session. `P6=0` now could hit a new session on the same slot.
+        let stale = self.stale & (1 << handle) != 0;
+        if stale || mqtt_slot.is_some_and(|(_, generation)| generation != self.generation) {
+            self.stale &= !(1 << handle);
+            if mqtt_slot.is_some() {
+                self.mqtt = None;
+            }
+            // A reset ended the socket or the session. `P6=0` now could hit a new one on the same slot.
             self.socket_pool.close(handle);
             self.socket_pool.close(handle);
             return Ok(());

@@ -27,7 +27,7 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 - Example: regenerate the certificates in `examples/stm32l4-discovery-kit/tls` with `-days 3650` (`openssl req -x509 ... -days 3650`) because the dummy ones expire on 2027-01-05, write them once with `TLS_WRITE_CERTS=1`, and test an expired server certificate (does the module check the dates?).
 - `PG` writes flash on each call. A same-content rewrite on set 3 answers `Match` (checked on the board), but it is not known whether it skips the write.
 - `PG` of a PEM between 1709 and 1841 bytes is not tested: 1708 works, 1842 hangs the module. `MAX_PEM` is 1708.
-- A TLS or TCP socket after `rejoin` or a reset gives `WriteError`, `ReadError` or (for a write that gets `-1` + `ERROR`) `Timeout`, and its Drop sends `P6=0` on a dead slot: 3 failed closes reset and rejoin again.
+- A TLS or TCP socket after `rejoin` or a reset gives `WriteError`, `ReadError` or (for a write that gets `-1` + `ERROR`) `Timeout`. Drop it: the drop sends no command, because the module has forgotten the slot.
 - Scan: in 2 of about 27 board runs, `F0` sent directly after the module reset got no reply, and `scan` returned `ReadError` after the 60 s READY timeout. The cause is not known. If it occurs again, add a scan timeout that resets the module (as `tls_connect` does), or wait a short time after the reset.
 - A stalled write locks the adapter for up to the write timeout (30 s at most): other sockets, DNS and the close in `run` wait.
 - MQTT: the `PM=4` command string (the password) is on the stack and is not cleared, like the `C2` string.
@@ -35,7 +35,6 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 - `Pins::read_prompt` (src/bus.rs) has no timeout and no yield: a module that stuffs after a reset holds the executor.
 - `stop_server` has a 10 s limit (src/server.rs). With the yield it can now drop a stuffing read, and no reset follows.
 - After `wedged()`, a pending close can make 3 tries of 10 s on the dead module before the reset. Free the slot without commands when `!adapter.started`.
-- After a reset, the sweep sends `P6=0` for the other pending slots, which are dead in the module. An `ERROR` reply gives 3 failures and one more reset each. Free them without commands in `reset`.
 - `wedged()` and `rejoin()` use `send().await`: when the channel is full and `run` has returned, they wait for ever, and an MQTT or TLS call never returns `Timeout`. Make `Rejoin` a pending flag and use `try_send`.
 - The data loop of `Pins::read` has no yield and no `ready_timeout` check (bounded by the 8 KB cap). A firmware that sends stuffing in the middle of a reply now gets `Timeout` after about 20 ms, not after the ready timeout.
 - MQTT: an empty message is lost (`R0` gives the same reply as for no message).
