@@ -319,7 +319,8 @@ async fn network_task(adapter: &'static WifiAdapter) {
                     netmask: addr(option_env!("WIFI_NETMASK"), "WIFI_NETMASK"),
                     gateway: addr(option_env!("WIFI_GATEWAY"), "WIFI_GATEWAY"),
                     dns1: addr(option_env!("WIFI_DNS"), "WIFI_DNS"),
-                    dns2: None,
+                    // A second server: the module sends one query per lookup and no retry.
+                    dns2: option_env!("WIFI_DNS2").filter(|s| !s.is_empty()).map(|s| s.parse().expect("WIFI_DNS2")),
                 })
             }
         };

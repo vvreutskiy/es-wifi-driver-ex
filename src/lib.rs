@@ -476,7 +476,9 @@ pub struct StaticIp {
     pub gateway: core::net::Ipv4Addr,
     /// First DNS server (`C9`).
     pub dns1: core::net::Ipv4Addr,
-    /// Second DNS server (`CA`). `None` sends 0.0.0.0.
+    /// Second DNS server (`CA`). `None` sends 0.0.0.0. Set a second server: the module sends
+    /// one query per lookup and does not send it again. On the board, about 4% of the lookups
+    /// with `None` failed with `DnsError` after 10 s.
     pub dns2: Option<core::net::Ipv4Addr>,
 }
 
