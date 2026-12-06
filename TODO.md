@@ -39,7 +39,7 @@ Lower value:
 
 ### Verify on hardware
 - TLS, checked on the board (2026-12-06): a verified connect and echo, plain TCP and UDP on the same slots after it, a wrong CA gives `ConnectError`, a wrong name passes, a closed port gives `Timeout` after 10 s and the module rejoins, an odd-length `PG` transfer, and a 1708-byte PEM.
-- TLS, not checked: two TLS connects in one run, a TLS write of 1200 bytes, and TLS and UDP sockets at the same time.
+- TLS, not checked: whether a full firmware re-flash with the Inventek updater clears certificate sets 0 to 2 (check with `PE=0`..`PE=2`: `1,1,1` is empty), two TLS connects in one run, a TLS write of 1200 bytes, and TLS and UDP sockets at the same time.
 - UDP, not checked: datagrams of 1461 to 1471 bytes (`R1=1472` fails, `R1=1460` works), all 4 slots in use, a TCP listener and a UDP bound socket together, and what the open UDP sockets do after `rejoin` or a reset.
 - UDP: a second connected socket with the same remote port fails in the module and can block it (checked on the board). The driver refuses it (`ConnectError`).
 - `R2=100` stays on the slot, so a TCP socket that later takes the slot reads with a 100 ms timeout (src/tcp.rs never sends R2; consider sending R2 in TCP connect).

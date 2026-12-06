@@ -29,7 +29,7 @@ Checked on the board (firmware C3.5.2.7):
 * No host name check: any server with a certificate from the CA passes. Use a private CA.
 * The server handshake must stay under about 1 KB: one leaf certificate, no chain.
 * A closed port, or a server handshake of about 1 KB or more, hangs the module. `tls_connect` returns `Timeout` after 10 s, and the driver resets the module and joins again. All sockets end.
-* Certificate sets 0 to 2 are write-once. The driver uses set 3.
+* Certificate sets 0 to 2 are write-once (OTP): a slot that holds a file cannot be written again or erased with an AT command. The driver uses set 3, which can be written again. To clear sets 0 to 2, re-flash a complete factory firmware image of the module with the [Inventek firmware updater](https://www.st.com/resource/en/utilities/inventek_fw_updater.zip) (images: <http://www.inventeksys.com/iwin/firmware/>). An incremental OTA update does not clear them. This is from Inventek user reports and is not checked on this board.
 * The client identity must be RSA-2048 (`BEGIN RSA PRIVATE KEY`), because the module needs a CA, a client certificate and a client key together. The server does not have to check them.
 * `set_tls_credentials` writes flash: call it only when the files change. An identical rewrite answers `Match`.
 * Each PEM has at most 1708 bytes. A PEM of 1842 bytes hangs the module.
