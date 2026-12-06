@@ -82,6 +82,7 @@ The module behavior comes from a board spike (firmware C3.5.2.7, a Mosquitto bro
 * The module has no command that clears a subscribe topic, and an empty topic makes it subscribe to the topic `2`. The driver sends all 3 `PM=1` indexes. An unused index gets a copy of topic 0: the broker sees the same SUBSCRIBE again, and a message arrives once. With no topic, all 3 indexes get `"`: the broker sees SUBSCRIBEs to the topic `"`, and a message arrives when somebody publishes to that topic. Deny that topic in the broker ACL.
 * A message of more than 1460 bytes (2000 on the board) makes the call time out, and the driver resets the module. Anybody who can publish to a subscribed topic can do that. Set `message_size_limit` in the broker.
 * The module keeps the password in plain text, and the module command `PM` shows it. The driver never sends a bare `PM` and never logs the user name or the password. The driver does not clear its command string on the stack. A login on a plain TCP port sends the password as plain text on the network.
+* `connect`, `tls_connect` and `listen` return `OpenError` until `run` has closed a dropped socket.
 * A session that hangs and is then dropped holds the adapter for about 30 s: `run` tries the close 3 times with a 10 s limit each.
 * Not supported: TLS, will, retain, QoS 1 or 2 for the subscribe, the topic of a received message, a clean session that is off, and a reconnect by the module.
 

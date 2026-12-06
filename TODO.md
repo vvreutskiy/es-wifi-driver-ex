@@ -18,7 +18,7 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 - The join reply parser (`take_until(",")` in src/parser.rs) fails on an SSID with a comma. This is a guess: not checked.
 - The `C2` command string (the password) in `join` is on the stack and is not cleared.
 - A panic ends in a HardFault in `__aeabi_memclr8` after the panic message. Not investigated.
-- The Wi-Fi join often failed 2 or 3 times before it worked. Each retry takes about 13 s. The read path fixes of 2026-12-06 (stuffing, ready pin wait) may have removed this: the last 4 board runs joined at the first try. Count the join failures over about 10 starts before you close this item.
+- The Wi-Fi join often failed 2 or 3 times before it worked. Each retry takes about 13 s. The read path fixes of 2026-12-06 (stuffing, ready pin wait) may have removed this: the last 4 board runs joined at the first try. Count the join failures over about 10 starts before you close this item. Count again after commit bceb25f: a stuffing word in the middle of a reply now ends in `Timeout` fast.
 - UDP `receive_into` has no timeout and its future must not be dropped. Add a receive with a timeout that ends between two `R0` commands.
 - A read on a closed client returns `ReadError`, not `Ok(0)`.
 - `parser::atoi_u8` overflows for values above 255 and panics in debug builds (used by `ip_addr` in the join and connect reply parsers).
@@ -34,6 +34,10 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 - MQTT: a dropped session that hangs holds the adapter for about 30 s (3 closes of 10 s each, then a reset).
 - `Pins::read_prompt` (src/bus.rs) has no timeout and no yield: a module that stuffs after a reset holds the executor.
 - `stop_server` has a 10 s limit (src/server.rs). With the yield it can now drop a stuffing read, and no reset follows.
+- After `wedged()`, a pending close can make 3 tries of 10 s on the dead module before the reset. Free the slot without commands when `!adapter.started`.
+- After a reset, the sweep sends `P6=0` for the other pending slots, which are dead in the module. An `ERROR` reply gives 3 failures and one more reset each. Free them without commands in `reset`.
+- `wedged()` and `rejoin()` use `send().await`: when the channel is full and `run` has returned, they wait for ever, and an MQTT or TLS call never returns `Timeout`. Make `Rejoin` a pending flag and use `try_send`.
+- The data loop of `Pins::read` has no yield and no `ready_timeout` check (bounded by the 8 KB cap). A firmware that sends stuffing in the middle of a reply now gets `Timeout` after about 20 ms, not after the ready timeout.
 - MQTT: an empty message is lost (`R0` gives the same reply as for no message).
 - MQTT: after `utc_time()` (`GT`), `mqtt_connect` hung at `P6=1` in 10 of 10 board runs (7 of 7 before the bus fix, 3 of 3 after it). `network_info()` then `utc_time()` then connect worked in 1 of 3. The broker saw a TCP connect and no CONNECT. The call ends as `Timeout` after 10 s, with a reset. `network_info()` before the connect worked (4 of 4). The cause is not known. Find it, or send a command that undoes the effect of `GT`.
 - MQTT: the broker sees SUBSCRIBEs to the topic `"` when there is no topic, and the same SUBSCRIBE up to 3 times when there are fewer than 3 topics. The module has no clear for a topic. A module reset between sessions sends only the set indexes (checked on the board), but costs 3.5 to 10.5 s.

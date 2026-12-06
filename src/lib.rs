@@ -343,8 +343,6 @@ where
                 if self.close_pending.get() & (1 << id) == 0 {
                     continue;
                 }
-                // Clear first: when the close frees the slot, a new owner can set the bit again.
-                self.close_pending.set(self.close_pending.get() & !(1 << id));
                 if !self.close_dropped(id).await {
                     // Resetting adapter to get it out of the bad state.
                     self.reset(ssid, psk, security, ip_config).await?;
@@ -361,12 +359,14 @@ where
         let mut retries = 3;
         // One lock for all tries: a new owner must not get the freed slot between two tries.
         let mut adapter = self.adapter.lock().await;
+        // Clear after the lock, so a dropped `run` keeps the bit. Clear before the close: when the
+        // close frees the slot, a new owner can set the bit again.
+        self.close_pending.set(self.close_pending.get() & !(1 << id));
         while retries > 0 {
             match with_timeout(Duration::from_secs(10), adapter.close(id)).await {
                 Ok(r) => {
                     if let Err(e) = r {
                         warn!("Error closing connection {}: {:?}", id, e);
-                        Timer::after(Duration::from_millis(50)).await;
                         retries -= 1;
                     } else {
                         break;
@@ -374,9 +374,12 @@ where
                 }
                 Err(_) => {
                     warn!("Timed out closing connection");
-                    Timer::after(Duration::from_millis(50)).await;
                     retries -= 1;
                 }
+            }
+            // No pause after the last try: the lock is not held for nothing.
+            if retries > 0 {
+                Timer::after(Duration::from_millis(50)).await;
             }
         }
         // The module is in a bad state: queued calls must wait for the reset.

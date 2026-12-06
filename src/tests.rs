@@ -3192,6 +3192,85 @@ fn a_drop_with_a_full_channel_is_closed_by_run() {
 }
 
 #[test]
+fn a_drop_while_run_waits_is_closed() {
+    let wifi = joined_wifi(&[]);
+    let client = udp_client(&wifi);
+    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED, OK, CLOSED]);
+
+    let result = within(
+        1000,
+        select(
+            wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp),
+            async {
+                // `run` has joined and waits in `control.receive()`.
+                Timer::after(Duration::from_millis(100)).await;
+                drop(client);
+                Timer::after(Duration::from_millis(200)).await;
+            },
+        ),
+    );
+
+    assert!(matches!(result, Some(Either::Second(()))));
+    assert_eq!(wifi.close_pending.get(), 0);
+    assert!(wifi_sent(&wifi).iter().any(|c| c == "P6=0\x0D\x0A"));
+}
+
+#[test]
+fn a_call_waits_for_the_reset_after_3_failed_closes() {
+    let wifi = joined_wifi(&[]);
+    let client = udp_client(&wifi);
+    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED, ERROR, ERROR, ERROR]);
+    let stack = &wifi;
+
+    let result = within(
+        3000,
+        select(
+            wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp),
+            async {
+                Timer::after(Duration::from_millis(100)).await;
+                drop(client);
+                // The call waits for the adapter lock during the close tries.
+                Timer::after(Duration::from_millis(10)).await;
+                let _ = UdpStack::connect(&stack, ECHO.parse().unwrap()).await;
+            },
+        ),
+    );
+
+    // The reset fails: the mock has no reply left. The call sent nothing to the bad module.
+    assert!(matches!(result, Some(Either::First(Err(_)))));
+    assert!(!block_on(wifi.adapter.lock()).joined);
+    let sent = wifi_sent(&wifi);
+    let last_close = sent.iter().rposition(|c| c == "P6=0\x0D\x0A").unwrap();
+    assert!(!sent[last_close..].iter().any(|c| c.starts_with("P1=")));
+}
+
+#[test]
+fn three_failed_closes_clear_the_mqtt_record() {
+    let wifi = joined_wifi(&[]);
+    // The join comes first: the session must be younger than the join, or its close sends nothing.
+    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED]);
+    feed(&wifi, &mqtt_replies());
+    feed(&wifi, &[ERROR, ERROR, ERROR]);
+
+    let result = within(
+        3000,
+        select(
+            wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp),
+            async {
+                Timer::after(Duration::from_millis(100)).await;
+                let session = wifi.mqtt_connect(broker(), &mqtt_config()).await.unwrap();
+                drop(session);
+                Timer::after(Duration::from_millis(500)).await;
+            },
+        ),
+    );
+
+    // The reset fails: the mock has no reply left.
+    assert!(matches!(result, Some(Either::First(Err(_)))));
+    assert_eq!(block_on(wifi.adapter.lock()).mqtt, None);
+}
+
+#[test]
 fn mqtt_connect_after_a_lost_close_works() {
     let wifi = joined_wifi(&[]);
     let session = mqtt_session(&wifi);

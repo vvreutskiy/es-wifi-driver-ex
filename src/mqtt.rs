@@ -210,7 +210,7 @@ where
     /// Connect to an MQTT broker (plain TCP, no TLS) and subscribe to `config.subscribe`. The
     /// module has one MQTT client: a second call, while an [`EsWifiMqtt`] exists, returns
     /// `OpenError` at once after the adapter lock is free. All 4 sockets in use also return `OpenError`: the
-    /// call does not wait for a slot, unlike TCP `connect`. After a drop, the call waits until `run` has closed the old session.
+    /// call does not wait for a slot. After a drop, the call waits until `run` has closed the old session.
     /// The call also waits until `run` has joined the network.
     ///
     /// A bad address (`0.0.0.0`, `255.255.255.255`, port 0) or a bad `config` returns
