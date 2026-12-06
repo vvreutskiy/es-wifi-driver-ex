@@ -17,6 +17,7 @@ mod bus;
 mod dns;
 mod error;
 mod fmt;
+mod mqtt;
 mod parser;
 mod server;
 mod socket;
@@ -32,6 +33,7 @@ mod tests;
 
 pub use bus::{Bus, PinError, Pins};
 pub use error::{Error, JoinError, SocketError};
+pub use mqtt::{EsWifiMqtt, MqttConfig};
 pub use server::EsWifiListener;
 pub use socket::EsWifiSocket;
 pub use udp::{EsWifiUdpBound, EsWifiUdpSocket};
@@ -42,7 +44,7 @@ use {
     core::cell::Cell,
     embassy_sync::{blocking_mutex::raw::NoopRawMutex, channel::Channel},
     embassy_time::{Duration, Timer, with_timeout},
-    futures_intrusive::sync::LocalMutex,
+    futures_intrusive::sync::{LocalMutex, LocalMutexGuard},
 };
 
 type DriverMutex = NoopRawMutex;
@@ -58,6 +60,8 @@ where
     pub(crate) stop_pending: Cell<u8>,
     /// The `PY` value, in ms, that new sockets start with.
     pub(crate) write_timeout_ms: Cell<u16>,
+    /// An `EsWifiMqtt` exists. The module has one MQTT client.
+    pub(crate) mqtt_owned: Cell<bool>,
 }
 
 impl<B> EsWifi<B>
@@ -72,6 +76,7 @@ where
             control: Channel::new(),
             stop_pending: Cell::new(0),
             write_timeout_ms: Cell::new(transport::PY_DEFAULT_MS),
+            mqtt_owned: Cell::new(false),
         }
     }
 
@@ -80,6 +85,15 @@ where
     pub fn set_write_timeout(&self, timeout: Duration) {
         self.write_timeout_ms
             .set(transport::write_timeout_ms(timeout));
+    }
+
+    /// The module does not answer. New calls wait for the join, and `run` resets the module: the
+    /// pin reset drops the reply that a cut command left in it.
+    pub(crate) async fn wedged(&self, mut adapter: LocalMutexGuard<'_, DriverState<B>>) {
+        adapter.joined = false;
+        adapter.started = false;
+        drop(adapter);
+        self.control.send(Control::Rejoin).await;
     }
 
     /// Open a socket. Waits until `run` has joined the network: before that, the module is not

@@ -4,7 +4,7 @@ use core::fmt::Debug;
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum SocketError {
-    /// Error opening socket
+    /// Error opening socket, or an MQTT session is already open
     OpenError,
     /// Error connecting with socket
     ConnectError,
@@ -20,8 +20,9 @@ pub enum SocketError {
     ListenError,
     /// The server is not listening anymore, for example after an adapter reset
     AcceptError,
-    /// Timeout waiting for a client, for the end of a TLS handshake, for a ping reply, or for a
-    /// write: the peer took no data in time, or the connection is already dead
+    /// Timeout waiting for a client, for the end of a TLS handshake, for a ping reply, for a
+    /// write (the peer took no data in time, or the connection is already dead), or for an MQTT
+    /// command (the driver then resets the module)
     Timeout,
     /// The module could not resolve the name, or the request is not supported
     DnsError,

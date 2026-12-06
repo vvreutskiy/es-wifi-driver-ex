@@ -2,7 +2,7 @@ use crate::bus::Bus;
 use crate::error::SocketError;
 use crate::parser::{self, ConnectResponse};
 use crate::transport::{DriverState, PY_DEFAULT_MS};
-use crate::{Control, EsWifi, EsWifiSocket, udp};
+use crate::{EsWifi, EsWifiSocket, udp};
 use core::net::{SocketAddr, SocketAddrV4};
 use embassy_time::{Duration, Timer, with_timeout};
 
@@ -189,10 +189,7 @@ where
                 adapter.socket_pool.close(handle);
                 adapter.socket_pool.close(handle);
                 // New calls wait for `run` to join again, not 60 s on a wedged module.
-                adapter.joined = false;
-                adapter.started = false;
-                drop(adapter);
-                self.control.send(Control::Rejoin).await;
+                self.wedged(adapter).await;
                 return Err(SocketError::Timeout);
             }
             Err(e) => {

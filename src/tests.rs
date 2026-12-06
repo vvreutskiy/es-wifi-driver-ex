@@ -4,10 +4,11 @@ use crate::bus::Bus;
 use crate::error::{JoinError, SocketError};
 use crate::transport::{DriverState, PY_DEFAULT_MS};
 use crate::{
-    AccessPoint, Control, EsWifi, EsWifiUdpBound, EsWifiUdpSocket, IpConfig, Security, StaticIp,
+    AccessPoint, Control, EsWifi, EsWifiMqtt, EsWifiUdpBound, EsWifiUdpSocket, IpConfig,
+    MqttConfig, Security, StaticIp,
 };
 use core::future::Future;
-use core::net::SocketAddr;
+use core::net::{SocketAddr, SocketAddrV4};
 use embassy_futures::block_on;
 use embassy_futures::select::{select, Either};
 use embassy_time::{Duration, Timer};
@@ -2488,4 +2489,579 @@ fn network_info_waits_for_the_module_start_and_sends_nothing_before() {
 
     assert!(within(300, wifi.network_info()).is_none());
     assert!(wifi_sent(&wifi).is_empty());
+}
+
+// The MQTT replies were captured from a B-L475E-IOT01A board (firmware C3.5.2.7), joined.
+const MQTT_OPENED: &[u8] = b"\x0D\x0A[MQTT   ] Connecting to 192.168.100.102\x0D\x0AOK\x0D\x0A> ";
+const R0_WORLD: &[u8] = b"\x0D\x0Aworld\x0D\x0AOK\x0D\x0A> ";
+const BROKER: &str = "192.168.100.102:1883";
+
+fn broker() -> SocketAddrV4 {
+    BROKER.parse().unwrap()
+}
+
+/// A config without a login, with one topic.
+fn mqtt_config() -> MqttConfig<'static> {
+    MqttConfig {
+        client_id: "eswifi01",
+        keep_alive_secs: 60,
+        subscribe: &["es/in"],
+        user: None,
+        password: None,
+    }
+}
+
+/// The replies of a connect: 13 settings, `P6=1` and `R2`.
+fn mqtt_replies() -> [&'static [u8]; 15] {
+    let mut replies = [OK; 15];
+    replies[13] = MQTT_OPENED;
+    replies
+}
+
+/// An MQTT session on slot 0. It has sent 15 commands.
+fn mqtt_session(wifi: &EsWifi<Mock>) -> EsWifiMqtt<'_, Mock> {
+    feed(wifi, &mqtt_replies());
+    match within(1000, wifi.mqtt_connect(broker(), &mqtt_config())) {
+        Some(Ok(session)) => session,
+        _ => panic!("no session"),
+    }
+}
+
+/// A command that is only `PM` shows the settings, with the password.
+fn bare_pm(sent: &[String]) -> bool {
+    sent.iter().any(|w| w.starts_with("PM\x0D"))
+}
+
+#[test]
+fn mqtt_connect_sends_the_settings() {
+    let wifi = joined_wifi(&[]);
+
+    let session = mqtt_session(&wifi);
+
+    let writes = wifi_sent(&wifi);
+    assert_eq!(
+        writes,
+        [
+            "P0=0\x0D\x0A",
+            "P1=4\x0D\x0A",
+            "P3=192.168.100.102\x0D\x0A",
+            "P4=1883\x0D",
+            "PM=0,es-wifi\x0D\x0A",
+            "PM=1,0,es/in\x0D\x0A",
+            "PM=1,1,\x0D",
+            "PM=1,2,\x0D",
+            "PM=2,0\x0D\x0A",
+            "PM=3,\x0D",
+            "PM=4,\x0D",
+            "PM=5,eswifi01\x0D",
+            "PM=6,60\x0D",
+            "P6=1\x0D\x0A",
+            "R2=100\x0D\x0A"
+        ]
+    );
+    assert!(!bare_pm(&writes));
+    let adapter = block_on(wifi.adapter.lock());
+    assert!(adapter.socket_pool.is_connected(0));
+    assert_eq!(adapter.mqtt, Some((0, 0)));
+    assert!(wifi.mqtt_owned.get());
+    drop(adapter);
+    drop(session);
+}
+
+#[test]
+fn mqtt_connect_sends_the_login() {
+    let wifi = joined_wifi(&mqtt_replies());
+    let config = MqttConfig {
+        user: Some("esuser"),
+        password: Some("secret"),
+        ..mqtt_config()
+    };
+
+    let result = within(1000, wifi.mqtt_connect(broker(), &config));
+
+    assert!(matches!(result, Some(Ok(_))));
+    let writes = wifi_sent(&wifi);
+    assert_eq!(
+        writes[8..11],
+        ["PM=2,1\x0D\x0A", "PM=3,esuser\x0D", "PM=4,secret\x0D"]
+    );
+    assert!(!bare_pm(&writes));
+}
+
+#[test]
+fn mqtt_connect_clears_unused_topics_and_login() {
+    let wifi = joined_wifi(&mqtt_replies());
+    let config = MqttConfig {
+        subscribe: &["a/1", "b/2"],
+        ..mqtt_config()
+    };
+
+    let result = within(1000, wifi.mqtt_connect(broker(), &config));
+
+    assert!(matches!(result, Some(Ok(_))));
+    assert_eq!(
+        wifi_sent(&wifi)[5..11],
+        [
+            "PM=1,0,a/1\x0D\x0A",
+            "PM=1,1,b/2\x0D\x0A",
+            "PM=1,2,\x0D",
+            "PM=2,0\x0D\x0A",
+            "PM=3,\x0D",
+            "PM=4,\x0D"
+        ]
+    );
+}
+
+#[test]
+fn mqtt_connect_rejects_bad_settings_without_sending() {
+    // Not joined: when a check is missing, the call waits and the timer wins.
+    let wifi = EsWifi::new(Mock::default());
+    let id25 = "a".repeat(25);
+    let topic65 = "t".repeat(65);
+    let user33 = "u".repeat(33);
+    let password33 = "p".repeat(33);
+    let configs = [
+        MqttConfig {
+            client_id: "",
+            ..mqtt_config()
+        },
+        MqttConfig {
+            client_id: &id25,
+            ..mqtt_config()
+        },
+        MqttConfig {
+            client_id: "a,b",
+            ..mqtt_config()
+        },
+        MqttConfig {
+            client_id: "a\x0D",
+            ..mqtt_config()
+        },
+        MqttConfig {
+            client_id: "\u{e9}",
+            ..mqtt_config()
+        },
+        MqttConfig {
+            subscribe: &[""],
+            ..mqtt_config()
+        },
+        MqttConfig {
+            subscribe: &[&topic65],
+            ..mqtt_config()
+        },
+        MqttConfig {
+            subscribe: &["a", "b", "c", "d"],
+            ..mqtt_config()
+        },
+        MqttConfig {
+            user: Some(""),
+            ..mqtt_config()
+        },
+        MqttConfig {
+            user: Some(&user33),
+            ..mqtt_config()
+        },
+        MqttConfig {
+            password: Some("secret"),
+            ..mqtt_config()
+        },
+        MqttConfig {
+            user: Some("u"),
+            password: Some(""),
+            ..mqtt_config()
+        },
+        MqttConfig {
+            user: Some("u"),
+            password: Some(&password33),
+            ..mqtt_config()
+        },
+    ];
+    for (i, config) in configs.iter().enumerate() {
+        let result = within(300, wifi.mqtt_connect(broker(), config));
+        assert!(
+            matches!(result, Some(Err(SocketError::ConnectError))),
+            "{i}"
+        );
+    }
+    for bad in ["0.0.0.0:1883", "255.255.255.255:1883", "192.168.100.102:0"] {
+        let result = within(300, wifi.mqtt_connect(bad.parse().unwrap(), &mqtt_config()));
+        assert!(
+            matches!(result, Some(Err(SocketError::ConnectError))),
+            "{bad}"
+        );
+    }
+    assert!(wifi_sent(&wifi).is_empty());
+    assert!(!wifi.mqtt_owned.get());
+}
+
+#[test]
+fn mqtt_connect_waits_for_the_join_and_sends_nothing_before() {
+    let wifi = EsWifi::new(Mock::default());
+    feed(&wifi, &mqtt_replies());
+
+    assert!(within(300, wifi.mqtt_connect(broker(), &mqtt_config())).is_none());
+    assert!(wifi_sent(&wifi).is_empty());
+}
+
+#[test]
+fn second_mqtt_connect_returns_open_error() {
+    let wifi = joined_wifi(&[]);
+    let session = mqtt_session(&wifi);
+    feed(&wifi, &mqtt_replies());
+
+    let result = within(300, wifi.mqtt_connect(broker(), &mqtt_config()));
+
+    assert!(matches!(result, Some(Err(SocketError::OpenError))));
+    assert_eq!(wifi_sent(&wifi).len(), 15);
+    drop(session);
+    assert!(!wifi.mqtt_owned.get());
+    assert!(matches!(wifi.control.try_receive(), Ok(Control::Close(0))));
+}
+
+#[test]
+fn mqtt_connect_waits_for_the_close_of_a_dropped_session() {
+    let wifi = joined_wifi(&[]);
+    drop(mqtt_session(&wifi));
+    feed(&wifi, &mqtt_replies());
+
+    // `run` has not closed the old session yet.
+    assert!(within(300, wifi.mqtt_connect(broker(), &mqtt_config())).is_none());
+    assert_eq!(wifi_sent(&wifi).len(), 15);
+    // `run` closes the old session, and the connect goes on. The mock answers the two close
+    // commands first, so the replies of the connect come after them.
+    {
+        let mut adapter = block_on(wifi.adapter.lock());
+        adapter.bus.replies.push_front(PLAIN_OK.to_vec());
+        adapter.bus.replies.push_front(OK.to_vec());
+        block_on(adapter.close(0)).unwrap();
+        assert_eq!(adapter.mqtt, None);
+    }
+    let result = within(1000, wifi.mqtt_connect(broker(), &mqtt_config()));
+
+    assert!(matches!(result, Some(Ok(_))));
+    assert_eq!(wifi_sent(&wifi).len(), 15 + 2 + 15);
+}
+
+#[test]
+fn mqtt_connect_fails_on_error_and_frees_the_slot() {
+    // `P3` fails: the module has no session, so the driver sends no close.
+    let wifi = joined_wifi(&[OK, OK, ERROR]);
+
+    let result = within(1000, wifi.mqtt_connect(broker(), &mqtt_config()));
+
+    assert!(matches!(result, Some(Err(SocketError::ConnectError))));
+    assert_eq!(wifi_sent(&wifi).len(), 3);
+    assert_eq!(
+        block_on(wifi.adapter.lock()).socket_pool.try_open(),
+        Some(0)
+    );
+    assert_eq!(block_on(wifi.adapter.lock()).mqtt, None);
+    assert!(!wifi.mqtt_owned.get());
+    assert!(wifi.control.try_receive().is_err());
+}
+
+#[test]
+fn mqtt_connect_closes_the_session_when_the_module_answered_p6() {
+    // `P6=1` gives an error, `P6=1` gives another text, and `R2` gives an error.
+    let tails: [&[&[u8]]; 3] = [
+        &[ERROR, OK, PLAIN_OK],
+        &[R0_WORLD, OK, PLAIN_OK],
+        &[MQTT_OPENED, ERROR, OK, PLAIN_OK],
+    ];
+    for tail in tails {
+        let wifi = joined_wifi(&[OK; 13]);
+        feed(&wifi, tail);
+
+        let result = within(1000, wifi.mqtt_connect(broker(), &mqtt_config()));
+
+        assert!(matches!(result, Some(Err(SocketError::ConnectError))));
+        let writes = wifi_sent(&wifi);
+        assert_eq!(writes[writes.len() - 2..], ["P0=0\x0D\x0A", "P6=0\x0D\x0A"]);
+        assert_eq!(
+            block_on(wifi.adapter.lock()).socket_pool.try_open(),
+            Some(0)
+        );
+        assert_eq!(block_on(wifi.adapter.lock()).mqtt, None);
+        assert!(!wifi.mqtt_owned.get());
+    }
+}
+
+#[test]
+fn mqtt_connect_resets_the_module_when_p6_does_not_answer() {
+    // After the settings the mock has no reply: the bus fails, as a wedged module does.
+    let wifi = joined_wifi(&[OK; 13]);
+    block_on(wifi.adapter.lock()).started = true;
+
+    let result = within(1000, wifi.mqtt_connect(broker(), &mqtt_config()));
+
+    assert!(matches!(result, Some(Err(SocketError::Timeout))));
+    let writes = wifi_sent(&wifi);
+    assert_eq!(writes.len(), 14);
+    assert!(!writes.iter().any(|w| w.starts_with("P6=0")));
+    let adapter = block_on(wifi.adapter.lock());
+    assert_eq!(adapter.socket_pool.try_open(), Some(0));
+    assert_eq!(adapter.mqtt, None);
+    assert!(!adapter.joined);
+    assert!(!adapter.started);
+    drop(adapter);
+    assert!(!wifi.mqtt_owned.get());
+    assert!(matches!(wifi.control.try_receive(), Ok(Control::Rejoin)));
+    // A scan waits for the reset too.
+    assert!(within(300, wifi.scan()).is_none());
+}
+
+#[test]
+fn close_clears_the_mqtt_slot() {
+    let mut driver = driver(&[OK, PLAIN_OK]);
+    driver.mqtt = Some((0, 0));
+
+    block_on(driver.close(0)).unwrap();
+
+    assert_eq!(driver.mqtt, None);
+    assert_eq!(sent(&driver), ["P0=0\x0D\x0A", "P6=0\x0D\x0A"]);
+}
+
+#[test]
+fn close_keeps_another_mqtt_slot() {
+    let mut driver = driver(&[OK, PLAIN_OK]);
+    driver.mqtt = Some((0, 0));
+
+    block_on(driver.close(1)).unwrap();
+
+    assert_eq!(driver.mqtt, Some((0, 0)));
+}
+
+#[test]
+fn close_of_a_session_from_before_a_reset_sends_nothing() {
+    let mut driver = driver(&[OK]);
+    // The session is on slot 0, from generation 0.
+    driver.socket_pool.try_open();
+    driver.socket_pool.set_connected(0);
+    driver.mqtt = Some((0, driver.generation));
+    block_on(driver.start()).unwrap();
+    let writes = sent(&driver).len();
+
+    block_on(driver.close(0)).unwrap();
+
+    assert_eq!(sent(&driver).len(), writes);
+    assert_eq!(driver.mqtt, None);
+    assert_eq!(driver.socket_pool.try_open(), Some(0));
+}
+
+#[test]
+fn publish_sends_the_topic_only_when_it_changes() {
+    let wifi = joined_wifi(&[]);
+    let mut session = mqtt_session(&wifi);
+    feed(&wifi, &[OK, SENT_5, OK, SENT_5]);
+
+    // The connect set `es-wifi`: a publish to it sends no `PM=0`.
+    block_on(session.publish("es-wifi", b"hello")).unwrap();
+    block_on(session.publish("es-wifi", b"hello")).unwrap();
+    assert_eq!(
+        wifi_sent(&wifi)[15..],
+        [
+            "P0=0\x0D\x0A",
+            "S3=5\x0Dhello",
+            "P0=0\x0D\x0A",
+            "S3=5\x0Dhello"
+        ]
+    );
+    feed(&wifi, &[OK, OK, SENT_5, OK, SENT_5, OK, OK, SENT_5]);
+    block_on(session.publish("es/out", b"hello")).unwrap();
+    block_on(session.publish("es/out", b"hello")).unwrap();
+    block_on(session.publish("es/other", b"hello")).unwrap();
+
+    assert_eq!(
+        wifi_sent(&wifi)[19..],
+        [
+            "P0=0\x0D\x0A",
+            "PM=0,es/out\x0D",
+            "S3=5\x0Dhello",
+            "P0=0\x0D\x0A",
+            "S3=5\x0Dhello",
+            "P0=0\x0D\x0A",
+            "PM=0,es/other\x0D",
+            "S3=5\x0Dhello"
+        ]
+    );
+}
+
+#[test]
+fn publish_sends_the_topic_again_after_a_failed_pm0() {
+    let wifi = joined_wifi(&[]);
+    let mut session = mqtt_session(&wifi);
+    feed(&wifi, &[OK, ERROR]);
+
+    let result = block_on(session.publish("es/out", b"hello"));
+
+    assert!(matches!(result, Err(SocketError::WriteError)));
+    // An error reply is not a hang: no reset.
+    assert!(wifi.control.try_receive().is_err());
+    // The module may have taken the topic, so even the old topic goes out again.
+    feed(&wifi, &[OK, OK, SENT_5, OK, OK, SENT_5]);
+    block_on(session.publish("es-wifi", b"hello")).unwrap();
+    block_on(session.publish("es/out", b"hello")).unwrap();
+    assert_eq!(
+        wifi_sent(&wifi)[17..],
+        [
+            "P0=0\x0D\x0A",
+            "PM=0,es-wifi\x0D\x0A",
+            "S3=5\x0Dhello",
+            "P0=0\x0D\x0A",
+            "PM=0,es/out\x0D",
+            "S3=5\x0Dhello"
+        ]
+    );
+}
+
+#[test]
+fn publish_rejects_bad_input_without_sending() {
+    let wifi = joined_wifi(&[]);
+    let mut session = mqtt_session(&wifi);
+    let topic65 = "t".repeat(65);
+    let payload = vec![b'x'; 1201];
+    let topics = ["", &topic65, "a,b", "a/+", "a/#", "a\x0A", "\u{e9}"];
+    for topic in topics {
+        let result = block_on(session.publish(topic, b"hello"));
+        assert!(matches!(result, Err(SocketError::WriteError)), "{topic:?}");
+    }
+    for payload in [&[][..], &payload] {
+        let result = block_on(session.publish("es/out", payload));
+        assert!(matches!(result, Err(SocketError::WriteError)));
+    }
+
+    assert_eq!(wifi_sent(&wifi).len(), 15);
+}
+
+#[test]
+fn publish_takes_the_largest_payload_in_one_transfer() {
+    let wifi = joined_wifi(&[]);
+    let mut session = mqtt_session(&wifi);
+    feed(&wifi, &[OK, b"\x0D\x0A1200\x0D\x0AOK\x0D\x0A> "]);
+
+    block_on(session.publish("es-wifi", &[b'x'; 1200])).unwrap();
+
+    let adapter = block_on(wifi.adapter.lock());
+    assert_eq!(adapter.bus.writes.len(), 17);
+    assert_eq!(adapter.bus.writes[16].concat().len(), 8 + 1200);
+}
+
+#[test]
+fn publish_resets_the_module_when_the_module_does_not_answer() {
+    let wifi = joined_wifi(&[]);
+    let mut session = mqtt_session(&wifi);
+    block_on(wifi.adapter.lock()).started = true;
+
+    // No reply for `P0`: the bus fails, as a wedged module does.
+    let result = block_on(session.publish("es/out", b"hello"));
+
+    assert!(matches!(result, Err(SocketError::Timeout)));
+    assert_eq!(wifi_sent(&wifi).len(), 16);
+    assert!(matches!(wifi.control.try_receive(), Ok(Control::Rejoin)));
+    assert!(!block_on(wifi.adapter.lock()).joined);
+    assert!(!block_on(wifi.adapter.lock()).started);
+    // Until the join, and after it (a new generation), the session is closed.
+    let result = block_on(session.publish("es/out", b"hello"));
+    assert!(matches!(result, Err(SocketError::SocketClosed)));
+    {
+        let mut adapter = block_on(wifi.adapter.lock());
+        adapter.joined = true;
+        adapter.generation += 1;
+    }
+    let result = block_on(session.publish("es/out", b"hello"));
+    assert!(matches!(result, Err(SocketError::SocketClosed)));
+    assert_eq!(wifi_sent(&wifi).len(), 16);
+}
+
+#[test]
+fn publish_resets_the_module_when_s3_answers_minus_one() {
+    let wifi = joined_wifi(&[]);
+    let mut session = mqtt_session(&wifi);
+    feed(&wifi, &[OK, ERROR]);
+
+    let result = block_on(session.publish("es-wifi", b"hello"));
+
+    assert!(matches!(result, Err(SocketError::Timeout)));
+    assert!(matches!(wifi.control.try_receive(), Ok(Control::Rejoin)));
+}
+
+#[test]
+fn publish_gives_write_error_for_a_bus_error_in_s3_and_the_next_call_resets() {
+    let wifi = joined_wifi(&[]);
+    let mut session = mqtt_session(&wifi);
+    // `P0` works, `S3` gets no reply.
+    feed(&wifi, &[OK]);
+
+    let result = block_on(session.publish("es-wifi", b"hello"));
+
+    assert!(matches!(result, Err(SocketError::WriteError)));
+    assert!(wifi.control.try_receive().is_err());
+    assert!(block_on(wifi.adapter.lock()).joined);
+    // The module can still hold the reply: the next call gets a bus error on `P0`, and the
+    // driver resets the module.
+    let result = block_on(session.publish("es-wifi", b"hello"));
+
+    assert!(matches!(result, Err(SocketError::Timeout)));
+    assert!(matches!(wifi.control.try_receive(), Ok(Control::Rejoin)));
+}
+
+#[test]
+fn receive_into_returns_a_message_then_none() {
+    let wifi = joined_wifi(&[]);
+    let mut session = mqtt_session(&wifi);
+    feed(&wifi, &[OK, R0_WORLD, OK, PLAIN_OK]);
+    // The buffer is small: the length is the full length.
+    let mut buf = [0u8; 3];
+
+    let len = block_on(session.receive_into(&mut buf)).unwrap();
+
+    assert_eq!(len, Some(5));
+    assert_eq!(&buf, b"wor");
+    let mut buf = [0u8; 16];
+    assert_eq!(block_on(session.receive_into(&mut buf)).unwrap(), None);
+    assert_eq!(
+        wifi_sent(&wifi)[15..],
+        ["P0=0\x0D\x0A", "R0\x0D\x0A", "P0=0\x0D\x0A", "R0\x0D\x0A"]
+    );
+}
+
+#[test]
+fn receive_into_fails_on_a_too_long_message() {
+    let wifi = joined_wifi(&[]);
+    let mut session = mqtt_session(&wifi);
+    let mut buf = [0u8; 2000];
+    // 1461 bytes fit in the reply buffer, and 2000 bytes do not: the bus drops the rest.
+    for len in [1461, 2000] {
+        feed(&wifi, &[OK, &datagram(&vec![b'x'; len])]);
+
+        let result = block_on(session.receive_into(&mut buf));
+
+        assert!(matches!(result, Err(SocketError::ReadError)), "{len}");
+    }
+    // No reset, and the next call works. The largest message passes.
+    assert!(wifi.control.try_receive().is_err());
+    feed(&wifi, &[OK, &datagram(&[b'y'; 1460]), OK, R0_WORLD]);
+    assert_eq!(
+        block_on(session.receive_into(&mut buf)).unwrap(),
+        Some(1460)
+    );
+    assert_eq!(block_on(session.receive_into(&mut buf)).unwrap(), Some(5));
+}
+
+#[test]
+fn receive_into_resets_the_module_when_r0_does_not_answer() {
+    let wifi = joined_wifi(&[]);
+    let mut session = mqtt_session(&wifi);
+    // `P0` works, `R0` gets no reply.
+    feed(&wifi, &[OK]);
+
+    let result = block_on(session.receive_into(&mut [0u8; 16]));
+
+    assert!(matches!(result, Err(SocketError::Timeout)));
+    assert!(matches!(wifi.control.try_receive(), Ok(Control::Rejoin)));
+    assert!(!block_on(wifi.adapter.lock()).joined);
+    let writes = wifi_sent(&wifi).len();
+    let result = block_on(session.receive_into(&mut [0u8; 16]));
+    assert!(matches!(result, Err(SocketError::SocketClosed)));
+    assert_eq!(wifi_sent(&wifi).len(), writes);
 }

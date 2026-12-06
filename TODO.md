@@ -8,7 +8,7 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 - TLS: insecure mode (`P9=0`); real client certificates for mutual TLS (works on the board with the dummy RSA pair).
 - Access point mode: `A0`–`A2`.
 - Multi-client server: `P7`.
-- MQTT: `PM`.
+- MQTT: TLS, will, retain, QoS 1 and 2 for the subscribe, the topic of a received message, and a blocking receive.
 - Auto-connect and join retry: `CC`, `CB`.
 - Over-the-air update.
 
@@ -32,8 +32,21 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 - A TLS or TCP socket after `rejoin` or a reset gives `WriteError`, `ReadError` or (for a write that gets `-1` + `ERROR`) `Timeout`, and its Drop sends `P6=0` on a dead slot: 3 failed closes reset and rejoin again.
 - Scan: in 2 of about 27 board runs, `F0` sent directly after the module reset got no reply, and `scan` returned `ReadError` after the 60 s READY timeout. The cause is not known. If it occurs again, add a scan timeout that resets the module (as `tls_connect` does), or wait a short time after the reset.
 - A stalled write locks the adapter for up to the write timeout (30 s at most): other sockets, DNS and the close in `run` wait.
+- MQTT: the `PM=4` command string (the password) is on the stack and is not cleared, like the `C2` string.
+- MQTT: a dropped session that hangs holds the adapter for about 30 s (3 closes of 10 s each, then a reset).
+- MQTT: a `Control::Close` that is lost because the channel is full leaves the driver with an old session, and `mqtt_connect` then waits for ever. `Drop` uses `try_send`.
+- MQTT: an empty message is lost (`R0` gives the same reply as for no message).
 
 ### Verify on hardware
+- MQTT, checked only in a board spike (2026-12-06, firmware C3.5.2.7, temporary code): the command sequence, publish, receive, the hang after a broker restart, and the hang after a wrong password. The final driver code is NOT checked on the board. Check these with the example (`MQTT_HOST`):
+  - A connect without a login: it takes less than 4 s, and the broker sees CONNECT and SUBSCRIBE. The module must not answer ERROR to `PM=1,0,` or `PM=1,1,` with an empty topic (the spike did not send them). A second connect returns `OpenError`. A drop sends UNSUBSCRIBE and DISCONNECT. A TCP echo works after it.
+  - A login, a wrong password (`Timeout` after 10 s, then a reset, a join and a TCP echo), and a stopped broker.
+  - A broker restart: `Timeout` after 10 s and exactly one "Starting eS-WiFi adapter!". Measure how long a TCP call waits for the reset. Then a new session works.
+  - An idle session of 90 s, and MQTT with a TCP echo loop at the same time.
+  - Sizes: a publish of 1200 bytes, a message of 1400 bytes, and a message of 2000 bytes (`ReadError`, then the next poll works). Measure the time of an empty poll (the guess for `R2=100` is 0.1 s).
+  - Two sessions in one run, `["es/in", "es/in2"]` and then `["es/in"]`: the second must show one SUBSCRIBE. Also 0 topics, and `keep_alive_secs` 0.
+  - No password in any log, and none in the output of `cargo build -vv`.
+- MQTT, guesses not checked: an empty topic at `P6=1` (the driver sends `PM=0,es-wifi` first), a publish to a topic with `+` or `#` (the driver refuses it, because it can make the broker drop the client), `P6=0` on one slot while another slot has TCP, and the largest message of 1460 bytes (20 bytes are checked).
 - Static IP DNS, checked on the board (2026-12-06): with `dns2: None`, 4 of 90 lookups failed (`DnsError` after 10 s, at random positions; the next lookup worked each time). DHCP: 0 of 80. Static with `dns2` 8.8.8.8: 0 of 60; with `dns2` 192.168.100.1: 1 of 60 (a fast `DnsError` after 14 ms, not explained). tcpdump: the module sends one query to `dns1` and, with `CA=0.0.0.0`, a broadcast to 0.0.0.0:53 at the same time; no retransmit. The first lookup after the join worked in 12 of 12 runs, so it is not an ARP effect. The driver does not retry (a retry holds the adapter lock up to 20 s): set `dns2` or retry in the app.
 - A bus timeout during the join shows as `Join(InvalidSsid)` (the `CB=2` and `C1` errors map to it). Seen once on the board after the MCU was halted while the module was joined: the first `scan` gave `ReadError` after 60 s, then `InvalidSsid`, then the driver reset the module and worked.
 - Network info and static IP, checked on the board with commit 61ac11a (2026-12-06): DHCP `network_info`, `mac` equals the ARP MAC, a static join with TCP echo and ping, `rejoin` keeps the static IP, `0.0.0.0` gives `Join(InvalidIpConfig)`, back to DHCP after a static run, and no PSK in any log (also at trace level). The other board checks are in the README. `CA` with a second DNS server is not checked on the board (the example sends `dns2: None`). `network_info` before the join through the public API and the log of a bus error are covered by host tests and the spike only.

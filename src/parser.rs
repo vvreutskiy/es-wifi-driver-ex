@@ -309,6 +309,12 @@ pub(crate) fn udp_read(reply: &[u8]) -> Result<Option<&[u8]>, ()> {
     Ok(if data.is_empty() { None } else { Some(data) })
 }
 
+/// The reply of `P6=1` on an MQTT socket (`P1=4`), for example
+/// `\x0D\x0A[MQTT   ] Connecting to 192.168.100.102\x0D\x0AOK\x0D\x0A> `.
+pub(crate) fn mqtt_connected(reply: &[u8]) -> bool {
+    reply.starts_with(b"\x0D\x0A[MQTT   ] Connecting to ") && command_ok(reply)
+}
+
 /// The first line of a good reply, such as `1` in `\r\n1\r\nOK\r\n> `.
 fn value_line(reply: &[u8]) -> Option<&[u8]> {
     if !command_ok(reply) {
@@ -791,6 +797,23 @@ mod tests {
         ];
         for reply in bad {
             assert_eq!(super::udp_read(reply), Err(()), "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn mqtt_connected_accepts_only_the_mqtt_reply() {
+        assert!(super::mqtt_connected(
+            b"\x0D\x0A[MQTT   ] Connecting to 192.168.100.102\x0D\x0AOK\x0D\x0A> "
+        ));
+        let bad: [&[u8]; 5] = [
+            b"\x0D\x0A[TCP  RC] Connecting to 192.168.100.102\x0D\x0AOK\x0D\x0A> ",
+            b"\x0D\x0A[MQTT   ] Connecting to 192.168.100.102\x0D\x0AERROR\x0D\x0A> ",
+            b"\x0D\x0A[MQTT   ] Connecting to 192.168.100.102\x0D\x0AOK\x0D\x0A>",
+            b"\x0D\x0A\x0D\x0AOK\x0D\x0A> ",
+            b"",
+        ];
+        for reply in bad {
+            assert!(!super::mqtt_connected(reply), "{reply:?}");
         }
     }
 

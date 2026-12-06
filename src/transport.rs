@@ -28,6 +28,9 @@ pub(crate) struct DriverState<B: Bus> {
     pub(crate) udp_ports: [u16; 4],
     /// The `PY` value of the module, or 0 when it is not known. The driver never sends 0.
     pub(crate) py: u16,
+    /// The slot that can hold an MQTT session in the module, and the generation of the connect.
+    /// `close` clears it. A reset does not clear it: the `Close` of the dropped session does.
+    pub(crate) mqtt: Option<(u8, u32)>,
 }
 
 impl<B: Bus> DriverState<B> {
@@ -40,6 +43,7 @@ impl<B: Bus> DriverState<B> {
             generation: 0,
             udp_ports: [0; 4],
             py: PY_DEFAULT_MS,
+            mqtt: None,
         }
     }
 
@@ -52,6 +56,8 @@ impl<B: Bus> DriverState<B> {
         self.udp_ports = [0; 4];
         // A reset restores the default.
         self.py = PY_DEFAULT_MS;
+        // `mqtt` stays: the module forgets the session, but the `Close` of the dropped session
+        // must still run, and it sends nothing when the generation is old.
 
         self.bus.reset().await;
 

@@ -11,8 +11,8 @@ use embassy_stm32::{
     time::Hertz,
 };
 use defmt::{info, warn};
-use embassy_time::{Duration, Timer, with_timeout};
-use core::net::{IpAddr, SocketAddr};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
+use core::net::{IpAddr, SocketAddr, SocketAddrV4};
 use embedded_io_async::{Read, Write};
 use embedded_nal_async::{AddrType, ConnectedUdp, Dns, TcpConnect, UdpStack, UnconnectedUdp};
 use es_wifi_driver::*;
@@ -35,6 +35,13 @@ const TLS_PORT: Option<&str> = option_env!("TLS_PORT");
 // When set and not empty, tls/* is written to the module flash (certificate set 3). Flash wears:
 // set it once, then remove it.
 const TLS_WRITE_CERTS: Option<&str> = option_env!("TLS_WRITE_CERTS");
+// An MQTT broker (IPv4 address, plain TCP; the port defaults to 1883). Without MQTT_HOST, the
+// MQTT check does not run. MQTT_USER and MQTT_PASSWORD turn the login on when they are not
+// empty. The example never logs them.
+const MQTT_HOST: Option<&str> = option_env!("MQTT_HOST");
+const MQTT_PORT: Option<&str> = option_env!("MQTT_PORT");
+const MQTT_USER: Option<&str> = option_env!("MQTT_USER");
+const MQTT_PASSWORD: Option<&str> = option_env!("MQTT_PASSWORD");
 // Dummy files for this example only. The module needs a client certificate and an RSA client
 // key to check the server; the server does not have to check them.
 const TLS_CA: &[u8] = include_bytes!("../tls/ca.pem");
@@ -156,6 +163,19 @@ async fn main(spawner: embassy_executor::Spawner) {
         }
     }
 
+    // Check the MQTT client once. A failure is not fatal.
+    if let Some(host) = MQTT_HOST.filter(|h| !h.is_empty()) {
+        let port = MQTT_PORT.filter(|p| !p.is_empty()).map_or(Some(1883), |p| p.parse().ok());
+        match (host.parse(), port) {
+            (Ok(ip), Some(port)) => {
+                if let Err(e) = mqtt_check(network, SocketAddrV4::new(ip, port)).await {
+                    warn!("MQTT check failed: {:?}", e);
+                }
+            }
+            _ => warn!("MQTT check skipped: MQTT_HOST must be an IPv4 address and MQTT_PORT a port"),
+        }
+    }
+
     let target = SocketAddr::new(
         env!("TARGET_HOST").parse().unwrap(),
         env!("TARGET_PORT").parse().unwrap(),
@@ -235,6 +255,44 @@ async fn tls_echo(network: &WifiAdapter, target: SocketAddr) -> Result<(), Socke
         Ok(Err(e)) => return Err(e),
         Err(_) => warn!("No TLS echo within 10 s: is the server an echo server?"),
     }
+    Ok(())
+}
+
+/// Connect to the broker and subscribe to `es/in`. Publish two messages, then poll for 20 s: send
+/// a message to `es/in` from another host to see it here. The module has one MQTT client, so a
+/// second connect gives `OpenError`. Do not log the user or the password.
+async fn mqtt_check(network: &WifiAdapter, broker: SocketAddrV4) -> Result<(), SocketError> {
+    let user = MQTT_USER.filter(|u| !u.is_empty());
+    let config = MqttConfig {
+        client_id: "eswifi01",
+        keep_alive_secs: 60,
+        subscribe: &["es/in"],
+        user,
+        password: MQTT_PASSWORD.filter(|p| !p.is_empty()),
+    };
+    info!(
+        "MQTT connect to {}, login {}",
+        defmt::Debug2Format(&broker),
+        user.is_some()
+    );
+    let mut session = network.mqtt_connect(broker, &config).await?;
+    match network.mqtt_connect(broker, &config).await {
+        Err(e) => info!("A second MQTT connect failed, as expected: {:?}", e),
+        Ok(_) => warn!("A second MQTT connect worked: it must not"),
+    }
+    session.publish("es/out", MESSAGE).await?;
+    session.publish("es/other", MESSAGE).await?;
+    let mut rx = [0; 256];
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end {
+        if let Some(len) = session.receive_into(&mut rx).await? {
+            info!("MQTT message: {} bytes {=[u8]:a}", len, &rx[..len.min(rx.len())]);
+        }
+        Timer::after(Duration::from_millis(200)).await;
+    }
+    session.publish("es/out", b"bye").await?;
+    drop(session);
+    info!("MQTT session closed");
     Ok(())
 }
 
