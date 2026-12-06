@@ -16,7 +16,7 @@ const MAX_DATAGRAM: usize = 1460;
 const READ_TIMEOUT_MS: u16 = 100;
 
 /// A remote address that the module can use: IPv4, a known IP, a port.
-fn remote_v4(addr: SocketAddr) -> Option<SocketAddrV4> {
+pub(crate) fn remote_v4(addr: SocketAddr) -> Option<SocketAddrV4> {
     match addr {
         SocketAddr::V4(a) if !a.ip().is_unspecified() && a.port() != 0 => Some(a),
         _ => None,

@@ -1,9 +1,13 @@
-use crate::EsWifi;
 use crate::bus::Bus;
 use crate::error::SocketError;
-use crate::parser;
+use crate::parser::{self, ConnectResponse};
 use crate::transport::DriverState;
-use embassy_time::{Duration, Timer};
+use crate::{Control, EsWifi, EsWifiSocket, udp};
+use core::net::{SocketAddr, SocketAddrV4};
+use embassy_time::{Duration, Timer, with_timeout};
+
+/// The slowest handshake seen on the board took 2.6 s. A wedged module never answers.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The largest PEM that `set_tls_credentials` takes, without the NUL that the driver adds.
 /// An RSA-2048 key PEM has about 1680 bytes, and 1688 bytes in one transfer worked on the board.
@@ -47,12 +51,50 @@ where
     }
 }
 
+impl<B> DriverState<B>
+where
+    B: Bus,
+{
+    /// Set up a TLS client on socket `handle` and connect. `PF` is sent each time, because a
+    /// module reset forgets it and the module then uses certificate set 0. `P6=1` is the only
+    /// command that waits for the handshake. `Timeout`: the module did not answer.
+    pub(crate) async fn tls_setup(
+        &mut self,
+        handle: u8,
+        remote: SocketAddrV4,
+    ) -> Result<(), SocketError> {
+        let err = SocketError::ConnectError;
+        self.at_ok(command!(8, "P0={}", handle), err).await?;
+        self.at_ok(command!(8, "PF=0,3"), err).await?;
+        self.at_ok(command!(8, "P1=3"), err).await?;
+        self.at_ok(command!(8, "P9=2"), err).await?;
+        self.at_ok(command!(32, "P3={}", remote.ip()), err).await?;
+        self.at_ok(command!(16, "P4={}", remote.port()), err)
+            .await?;
+        let mut response = [0u8; 256];
+        let reply = with_timeout(
+            HANDSHAKE_TIMEOUT,
+            self.at(command!(8, "P6=1"), &mut response, ()),
+        )
+        .await
+        .map_err(|_| SocketError::Timeout)?
+        .map_err(|_| SocketError::Timeout)?;
+        match parser::connect_response(reply) {
+            Ok((_, ConnectResponse::Ok)) => {
+                self.socket_pool.set_connected(handle);
+                Ok(())
+            }
+            _ => Err(err),
+        }
+    }
+}
+
 impl<B> EsWifi<B>
 where
     B: Bus,
 {
     /// Store the TLS credentials in certificate set 3 of the module flash (command `PG`), for
-    /// `EsWifi::tls_connect`. Pass the PEM texts as they are, for example
+    /// [`EsWifi::tls_connect`]. Pass the PEM texts as they are, for example
     /// `include_bytes!("ca.pem")`: the driver adds the NUL that the module needs.
     ///
     /// All three are needed, because the module verifies the server (`P9=2`) only when it has the
@@ -98,5 +140,65 @@ where
             }
             Timer::after(Duration::from_millis(100)).await;
         }
+    }
+}
+
+impl<B> EsWifi<B>
+where
+    B: Bus,
+{
+    /// Open a TLS client connection to `remote`. The module checks the server certificate
+    /// against the CA that [`EsWifi::set_tls_credentials`] stored, and the connection is the
+    /// same [`EsWifiSocket`] as a TCP one. The limits of the module (firmware C3.5.2.7, checked
+    /// on the board):
+    /// - IPv4 only. A bad address (IPv6, `0.0.0.0`, port 0) returns `ConnectError` at once.
+    /// - TLS 1.2 only, with the ECDHE-ECDSA suites of the module: the server certificate must be
+    ///   ECDSA P-256 with SHA-256. RSA and P-384 servers fail.
+    /// - No SNI, and no check of the host name or the IP address: any server with a certificate
+    ///   from the CA passes. Use a private CA.
+    /// - The server handshake must stay under about 1 KB: one leaf certificate, no chain.
+    /// - The credentials need an RSA-2048 client identity, see [`EsWifi::set_tls_credentials`].
+    ///
+    /// Waits until `run` has joined the network. A failed verification or a bad certificate
+    /// returns `ConnectError` (the module answered in 130 ms at most); there is no retry. A
+    /// closed port or a server handshake of about 1 KB or more hangs the module: after 10 s the
+    /// call returns `Timeout`, and the driver resets the module and joins the network again.
+    /// That ends every socket, and the open ones return errors: drop them.
+    ///
+    /// The adapter is locked during the handshake (up to 10 s). Do not drop the future (for
+    /// example with `with_timeout`): the reply stays in the module and corrupts the next command.
+    pub async fn tls_connect(
+        &self,
+        remote: SocketAddr,
+    ) -> Result<EsWifiSocket<'_, B>, SocketError> {
+        // Check first: a bad address must not wait for the join and must not be sent.
+        let remote = udp::remote_v4(remote).ok_or(SocketError::ConnectError)?;
+        let handle = self.new_socket().await?;
+        let mut adapter = self.adapter.lock().await;
+        match adapter.tls_setup(handle, remote).await {
+            Ok(()) => {}
+            Err(SocketError::Timeout) => {
+                // The module is wedged and does not answer `P6=0`: reset it. An open slot needs
+                // two `close` calls to be free.
+                adapter.socket_pool.close(handle);
+                adapter.socket_pool.close(handle);
+                drop(adapter);
+                self.control.send(Control::Rejoin).await;
+                return Err(SocketError::Timeout);
+            }
+            Err(e) => {
+                // Best effort: the module can have opened the socket.
+                let _ = adapter.close(handle).await;
+                adapter.socket_pool.close(handle);
+                return Err(e);
+            }
+        }
+        Ok(EsWifiSocket {
+            handle,
+            adapter: self,
+            control: self.control.sender().into(),
+            connect_timeout: Duration::from_secs(60),
+            server: false,
+        })
     }
 }

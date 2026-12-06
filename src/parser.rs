@@ -644,7 +644,8 @@ mod tests {
     }
 
     // The TLS replies were captured from a B-L475E-IOT01A board (firmware C3.5.2.7).
-    const TLS_OPENED: &[u8] = b"\x0D\x0A[TCP SSL] Connecting to 192.168.100.102\x0D\x0AOK\x0D\x0A> ";
+    const TLS_OPENED: &[u8] =
+        b"\x0D\x0A[TCP SSL] Connecting to 192.168.100.102\x0D\x0AOK\x0D\x0A> ";
     const TLS_REJECTED: &[u8] = b"\x0D\x0A[TCP SSL] Connecting to 192.168.100.102\x0D\x0A[TCP SSL] Advanced context, failed to connect\x0D\x0AERROR\x0D\x0A> ";
     const TLS_NO_ID: &[u8] = b"\x0D\x0A[TCP SSL] Initialize Identity failed\x0D\x0A[TCP SSL] Advanced context, failed to connect\x0D\x0AERROR\x0D\x0A> ";
     const TLS_BAD_CA: &[u8] = b"[TCP SSL] Root CA certificate failed to initialize: 4\x0D\x0A[TCP SSL] Advanced context, failed to connect\x0D\x0AERROR\x0D\x0A> ";
@@ -663,7 +664,10 @@ mod tests {
     fn test_tls_connect_failures() {
         for reply in [TLS_REJECTED, TLS_NO_ID, TLS_BAD_CA] {
             let (_, response) = super::connect_response(reply).unwrap();
-            assert!(matches!(response, super::ConnectResponse::Error), "{reply:?}");
+            assert!(
+                matches!(response, super::ConnectResponse::Error),
+                "{reply:?}"
+            );
         }
         // No prompt: not a reply that the driver can trust.
         assert!(super::connect_response(&TLS_OPENED[..TLS_OPENED.len() - 2]).is_err());

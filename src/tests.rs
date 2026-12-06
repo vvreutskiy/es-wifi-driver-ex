@@ -1393,7 +1393,125 @@ fn set_tls_credentials_takes_the_largest_pem() {
 
     let writes = block_on(wifi.adapter.lock()).bus.writes.clone();
     assert_eq!(writes.len(), 3);
-    assert_eq!(writes[0][0], [&b"PG=3,0,2048\x0D"[..], &big, b"\x00"].concat());
+    assert_eq!(
+        writes[0][0],
+        [&b"PG=3,0,2048\x0D"[..], &big, b"\x00"].concat()
+    );
+}
+
+const TLS_OPENED: &[u8] = b"\x0D\x0A[TCP SSL] Connecting to 192.168.100.102\x0D\x0AOK\x0D\x0A> ";
+const TLS_REJECTED: &[u8] = b"\x0D\x0A[TCP SSL] Connecting to 192.168.100.102\x0D\x0A[TCP SSL] Advanced context, failed to connect\x0D\x0AERROR\x0D\x0A> ";
+const TLS_PEER: &str = "192.168.100.102:8461";
+
+#[test]
+fn tls_connect_sends_the_tls_settings() {
+    let wifi = joined_wifi(&[OK, OK, OK, OK, OK, OK, TLS_OPENED]);
+
+    let socket = block_on(wifi.tls_connect(TLS_PEER.parse().unwrap())).unwrap();
+
+    assert_eq!(
+        wifi_sent(&wifi),
+        [
+            "P0=0\x0D\x0A",
+            "PF=0,3\x0D\x0A",
+            "P1=3\x0D\x0A",
+            "P9=2\x0D\x0A",
+            "P3=192.168.100.102\x0D\x0A",
+            "P4=8461\x0D",
+            "P6=1\x0D\x0A"
+        ]
+    );
+    assert!(block_on(wifi.adapter.lock()).socket_pool.is_connected(0));
+    drop(socket);
+}
+
+#[test]
+fn tls_connect_fails_on_a_rejected_handshake_and_frees_the_slot() {
+    let wifi = joined_wifi(&[OK, OK, OK, OK, OK, OK, TLS_REJECTED, PLAIN_OK, PLAIN_OK]);
+
+    let result = within(1000, wifi.tls_connect(TLS_PEER.parse().unwrap()));
+
+    assert!(matches!(result, Some(Err(SocketError::ConnectError))));
+    let writes = wifi_sent(&wifi);
+    assert_eq!(writes.iter().filter(|w| w.starts_with("P6=1")).count(), 1);
+    assert_eq!(writes[7..], ["P0=0\x0D\x0A", "P6=0\x0D\x0A"]);
+    assert_eq!(
+        block_on(wifi.adapter.lock()).socket_pool.try_open(),
+        Some(0)
+    );
+    // No `Close` for `run`: the driver closed the slot itself.
+    assert!(wifi.control.try_receive().is_err());
+}
+
+#[test]
+fn tls_connect_stops_when_a_setting_fails() {
+    // `P9=2` fails.
+    let wifi = joined_wifi(&[OK, OK, OK, ERROR, PLAIN_OK, PLAIN_OK]);
+
+    let result = within(1000, wifi.tls_connect(TLS_PEER.parse().unwrap()));
+
+    assert!(matches!(result, Some(Err(SocketError::ConnectError))));
+    assert!(!wifi_sent(&wifi).iter().any(|w| w.starts_with("P6=1")));
+    assert_eq!(
+        block_on(wifi.adapter.lock()).socket_pool.try_open(),
+        Some(0)
+    );
+}
+
+#[test]
+fn tls_connect_resets_the_module_when_the_handshake_does_not_answer() {
+    // After the settings the mock has no reply: the bus fails, as a wedged module does.
+    let wifi = joined_wifi(&[OK, OK, OK, OK, OK, OK]);
+
+    let result = within(1000, wifi.tls_connect(TLS_PEER.parse().unwrap()));
+
+    assert!(matches!(result, Some(Err(SocketError::Timeout))));
+    let writes = wifi_sent(&wifi);
+    assert_eq!(writes.len(), 7);
+    assert!(!writes.iter().any(|w| w.starts_with("P6=0")));
+    assert_eq!(
+        block_on(wifi.adapter.lock()).socket_pool.try_open(),
+        Some(0)
+    );
+    assert!(matches!(wifi.control.try_receive(), Ok(Control::Rejoin)));
+}
+
+#[test]
+fn tls_connect_rejects_bad_addresses_without_sending() {
+    // Not joined: when the check is missing, the call waits and the timer wins.
+    let wifi = EsWifi::new(Mock::default());
+
+    for remote in ["[::1]:8461", "0.0.0.0:8461", "1.2.3.4:0"] {
+        let result = within(300, wifi.tls_connect(remote.parse().unwrap()));
+        assert!(
+            matches!(result, Some(Err(SocketError::ConnectError))),
+            "{remote}"
+        );
+    }
+    assert!(block_on(wifi.adapter.lock()).bus.writes.is_empty());
+}
+
+#[test]
+fn tls_connect_waits_for_the_join_and_sends_nothing_before() {
+    let wifi = EsWifi::new(Mock::default());
+
+    let result = within(300, wifi.tls_connect(TLS_PEER.parse().unwrap()));
+
+    assert!(result.is_none());
+    assert!(block_on(wifi.adapter.lock()).bus.writes.is_empty());
+}
+
+#[test]
+fn tls_socket_writes_like_tcp_and_closes_on_drop() {
+    use embedded_io_async::Write as _;
+    let wifi = joined_wifi(&[OK, OK, OK, OK, OK, OK, TLS_OPENED]);
+    let mut socket = block_on(wifi.tls_connect(TLS_PEER.parse().unwrap())).unwrap();
+    feed(&wifi, &[OK, b"\x0D\x0A5\x0D\x0AOK\x0D\x0A> "]);
+
+    assert_eq!(block_on(socket.write(b"hello")).unwrap(), 5);
+
+    drop(socket);
+    assert!(matches!(wifi.control.try_receive(), Ok(Control::Close(0))));
 }
 
 #[test]
