@@ -1474,6 +1474,39 @@ fn tls_connect_resets_the_module_when_the_handshake_does_not_answer() {
         Some(0)
     );
     assert!(matches!(wifi.control.try_receive(), Ok(Control::Rejoin)));
+    // New calls wait for the join, not for the wedged module.
+    assert!(!block_on(wifi.adapter.lock()).joined);
+}
+
+#[test]
+fn tls_connect_frees_the_slot_when_the_close_fails() {
+    // No replies for the close commands: the bus fails.
+    let wifi = joined_wifi(&[OK, OK, OK, OK, OK, OK, TLS_REJECTED]);
+
+    let result = within(1000, wifi.tls_connect(TLS_PEER.parse().unwrap()));
+
+    assert!(matches!(result, Some(Err(SocketError::ConnectError))));
+    assert_eq!(
+        block_on(wifi.adapter.lock()).socket_pool.try_open(),
+        Some(0)
+    );
+}
+
+#[test]
+fn tls_connect_works_again_after_a_failure() {
+    let wifi = joined_wifi(&[OK, OK, OK, OK, OK, OK, TLS_REJECTED, PLAIN_OK, PLAIN_OK]);
+    let result = within(1000, wifi.tls_connect(TLS_PEER.parse().unwrap()));
+    assert!(matches!(result, Some(Err(SocketError::ConnectError))));
+    feed(&wifi, &[OK, OK, OK, OK, OK, OK, TLS_OPENED]);
+
+    let socket = within(1000, wifi.tls_connect(TLS_PEER.parse().unwrap()));
+
+    // The slot is free again, and the settings (also `PF`) are sent again.
+    assert!(matches!(socket, Some(Ok(_))));
+    let writes = wifi_sent(&wifi);
+    assert_eq!(writes.len(), 16);
+    assert_eq!(writes[9..11], ["P0=0\x0D\x0A", "PF=0,3\x0D\x0A"]);
+    assert!(block_on(wifi.adapter.lock()).socket_pool.is_connected(0));
 }
 
 #[test]

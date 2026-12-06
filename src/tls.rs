@@ -108,6 +108,8 @@ where
     /// `CertificateError` at once, also when the network is not joined, and nothing is sent.
     /// After that the call waits until `run` has joined the network. It stops at the first write
     /// that the module refuses and returns `CertificateError`; a bus failure returns `WriteError`.
+    /// A failure after the first write leaves set 3 mixed (the new CA with the old certificate
+    /// and key): call the function again.
     /// The module does not check the PEM text here, but at `tls_connect`. A PEM above 1688 bytes
     /// is not tested on the board.
     ///
@@ -160,13 +162,15 @@ where
     /// - The credentials need an RSA-2048 client identity, see [`EsWifi::set_tls_credentials`].
     ///
     /// Waits until `run` has joined the network. A failed verification or a bad certificate
-    /// returns `ConnectError` (the module answered in 130 ms at most); there is no retry. A
+    /// returns `ConnectError` (28 to 130 ms on the LAN; remote hosts took 280 ms to 2.8 s); there is no
+    /// retry. A
     /// closed port or a server handshake of about 1 KB or more hangs the module: after 10 s the
     /// call returns `Timeout`, and the driver resets the module and joins the network again.
     /// That ends every socket, and the open ones return errors: drop them.
     ///
     /// The adapter is locked during the handshake (up to 10 s). Do not drop the future (for
-    /// example with `with_timeout`): the reply stays in the module and corrupts the next command.
+    /// example with `with_timeout`): the reply stays in the module and corrupts the next command,
+    /// and the socket slot is lost for good (it stays open, with no socket object to close it).
     pub async fn tls_connect(
         &self,
         remote: SocketAddr,
@@ -182,6 +186,8 @@ where
                 // two `close` calls to be free.
                 adapter.socket_pool.close(handle);
                 adapter.socket_pool.close(handle);
+                // New calls wait for `run` to join again, not 60 s on a wedged module.
+                adapter.joined = false;
                 drop(adapter);
                 self.control.send(Control::Rejoin).await;
                 return Err(SocketError::Timeout);
