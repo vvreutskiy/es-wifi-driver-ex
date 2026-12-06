@@ -178,6 +178,9 @@ where
         Ok(())
     }
 
+    /// Stuffing words of two 0x15 bytes are skipped only before the reply. After the first data
+    /// word, 0x15 bytes are data. 0x15 bytes after the final `> ` are padding or stuffing: they
+    /// are removed.
     async fn read(&mut self, response: &mut [u8]) -> Result<usize, Self::Error> {
         let mut pos = 0;
 
@@ -186,13 +189,15 @@ where
 
         let start = Instant::now();
         let mut dropped = 0;
+        // Stuffing comes only before the reply: after the first data word, a NAK word is data.
+        let mut started = false;
         while self.ready.is_high().map_err(PinError::Ready)? {
             let mut xfer: [u8; 2] = [0x0A, 0x0A];
             Self::transfer(&mut self.spi, &mut xfer).await?;
 
             // A word of two NAK bytes is stuffing: the module holds the ready pin high, but it
             // has no data yet. Do not keep it as data, or the real reply is lost.
-            if xfer == [NAK, NAK] {
+            if !started && xfer == [NAK, NAK] {
                 if start.elapsed() > self.ready_timeout {
                     return Err(PinError::Timeout);
                 }
@@ -211,20 +216,11 @@ where
                 .await;
                 continue;
             }
-
-            if xfer[0] == NAK {
-                block_for(Duration::from_micros(1));
-            }
+            started = true;
 
             // Bytes past the end of the buffer are dropped: left in the module, they corrupt the
             // next reply. A module that sends data without end is cut off at MAX_DROPPED.
-            let last = !self.ready.is_high().map_err(PinError::Ready)? && xfer[0] == NAK;
-            let bytes = if last {
-                &xfer[1..]
-            } else {
-                &[xfer[1], xfer[0]][..]
-            };
-            for &b in bytes {
+            for b in [xfer[1], xfer[0]] {
                 if pos < response.len() {
                     response[pos] = b;
                     pos += 1;
@@ -232,12 +228,17 @@ where
                     dropped += 1;
                 }
             }
-            if last {
-                break;
-            }
             if dropped > MAX_DROPPED {
                 return Err(PinError::Timeout);
             }
+        }
+        // Trim only after the final `> `: a reply cut at the buffer end can end in a data 0x15.
+        let mut end = pos;
+        while end > 0 && response[end - 1] == NAK {
+            end -= 1;
+        }
+        if response[..end].ends_with(b"> ") {
+            pos = end;
         }
         Ok(pos)
     }
@@ -538,12 +539,99 @@ mod tests {
 
     #[test]
     fn read_drops_the_padding_of_an_odd_reply() {
-        let mut bus = module(words(&[b'a', b'b', 13]));
+        let reply = b"
+abc
+OK
+> ";
+        let mut bus = module(words(reply));
         let mut response = [0u8; 16];
 
         let len = block_on(bus.read(&mut response)).unwrap();
 
-        assert_eq!(response[..len], [b'a', b'b', 13]);
+        assert_eq!(response[..len], reply[..]);
+    }
+
+    #[test]
+    fn read_keeps_a_data_word_of_two_nak_bytes() {
+        let reply = b"
+ab
+OK
+> ";
+        let mut bus = module(words(reply));
+        let mut response = [0u8; 32];
+
+        let len = block_on(bus.read(&mut response)).unwrap();
+
+        assert_eq!(response[..len], reply[..]);
+    }
+
+    #[test]
+    fn read_drops_a_stuffing_word_after_the_prompt() {
+        // 32 bytes: both NAK bytes are stored. 9 bytes: one is stored, one is dropped.
+        for size in [32, 9] {
+            let mut all = words(&OK_REPLY);
+            all.push([NAK, NAK]);
+            let mut bus = module(all);
+            let mut response = vec![0u8; size];
+
+            let len = block_on(bus.read(&mut response)).unwrap();
+
+            assert_eq!(response[..len], OK_REPLY);
+        }
+    }
+
+    #[test]
+    fn read_drops_an_odd_pad_and_a_stuffing_word_after_the_prompt() {
+        let reply = b"
+abc
+OK
+> ";
+        let mut all = words(reply);
+        all.push([NAK, NAK]);
+        let mut bus = module(all);
+        let mut response = [0u8; 32];
+
+        let len = block_on(bus.read(&mut response)).unwrap();
+
+        assert_eq!(response[..len], reply[..]);
+    }
+
+    #[test]
+    fn read_keeps_a_last_nak_byte_when_the_reply_is_cut() {
+        let mut bus = module(words(b"abc"));
+        let mut response = [0u8; 2];
+
+        let len = block_on(bus.read(&mut response)).unwrap();
+
+        assert_eq!(response[..len], [b'a', NAK]);
+    }
+
+    #[test]
+    fn read_fits_an_odd_reply_in_a_buffer_of_its_length_or_one_more() {
+        let reply = b"
+abc
+OK
+> ";
+        for size in [13, 14] {
+            let mut bus = module(words(reply));
+            let mut response = vec![0u8; size];
+
+            let len = block_on(bus.read(&mut response)).unwrap();
+
+            assert_eq!(response[..len], reply[..]);
+        }
+    }
+
+    #[test]
+    fn read_times_out_when_nak_words_follow_data_without_end() {
+        let mut all = words(b"ab");
+        all.extend(vec![[NAK, NAK]; 5000]);
+        let mut bus = module(all);
+        let mut response = [0u8; 8];
+
+        let result = block_on(bus.read(&mut response));
+
+        assert!(matches!(result, Err(PinError::Timeout)));
     }
 
     #[test]

@@ -20,7 +20,6 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 - A panic ends in a HardFault in `__aeabi_memclr8` after the panic message. Not investigated.
 - The Wi-Fi join often failed 2 or 3 times before it worked. Each retry takes about 13 s. The read path fixes of 2026-12-06 (stuffing, ready pin wait) may have removed this: the last 4 board runs joined at the first try. Count the join failures over about 10 starts before you close this item.
 - UDP `receive_into` has no timeout and its future must not be dropped. Add a receive with a timeout that ends between two `R0` commands.
-- A binary datagram that holds an aligned word 0x15 0x15 arrives 2 bytes short: `Pins::read` (src/bus.rs ~190) drops it as stuffing.
 - A read on a closed client returns `ReadError`, not `Ok(0)`.
 - `parser::atoi_u8` overflows for values above 255 and panics in debug builds (used by `ip_addr` in the join and connect reply parsers).
 - TLS: the module sends no SNI and checks no host name; P-384 and RSA servers fail (C3.5.2.7).
