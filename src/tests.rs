@@ -3,7 +3,9 @@
 use crate::bus::Bus;
 use crate::error::{JoinError, SocketError};
 use crate::transport::{DriverState, PY_DEFAULT_MS};
-use crate::{AccessPoint, Control, EsWifi, EsWifiUdpBound, EsWifiUdpSocket, Security};
+use crate::{
+    AccessPoint, Control, EsWifi, EsWifiUdpBound, EsWifiUdpSocket, IpConfig, Security, StaticIp,
+};
 use core::future::Future;
 use core::net::SocketAddr;
 use embassy_futures::block_on;
@@ -123,11 +125,11 @@ fn at_maps_a_bus_error() {
 }
 
 #[test]
-fn join_sends_the_credentials_and_returns_the_address() {
+fn join_sends_dhcp_before_the_join() {
     let join = b"\r\n[JOIN   ] mynet,192.168.100.27,0,0\r\nOK\r\n> ";
-    let mut driver = driver(&[OK, OK, OK, OK, join]);
+    let mut driver = driver(&[OK, OK, OK, OK, OK, join]);
 
-    let ip = block_on(driver.join("mynet", "secret", Security::WpaWpa2)).unwrap();
+    let ip = block_on(driver.join("mynet", "secret", Security::WpaWpa2, IpConfig::Dhcp)).unwrap();
 
     assert_eq!(ip.to_string(), "192.168.100.27");
     assert_eq!(
@@ -137,6 +139,7 @@ fn join_sends_the_credentials_and_returns_the_address() {
             "C1=mynet\r\n",
             "C2=secret\r",
             "C3=4\r\n",
+            "C4=1\r\n",
             "C0\r\n"
         ]
     );
@@ -145,9 +148,9 @@ fn join_sends_the_credentials_and_returns_the_address() {
 #[test]
 fn join_fails_when_the_module_cannot_associate() {
     let failed = b"\r\n[JOIN   ] Failed\r\nERROR\r\n> ";
-    let mut driver = driver(&[OK, OK, OK, OK, failed]);
+    let mut driver = driver(&[OK, OK, OK, OK, OK, failed]);
 
-    let result = block_on(driver.join("mynet", "secret", Security::WpaWpa2));
+    let result = block_on(driver.join("mynet", "secret", Security::WpaWpa2, IpConfig::Dhcp));
 
     assert!(matches!(result, Err(JoinError::UnableToAssociate)));
 }
@@ -164,9 +167,9 @@ fn join_sends_the_security_type() {
         (Security::Wpa2Tkip, "C3=5\r\n"),
     ];
     for (security, command) in types {
-        let mut driver = driver(&[OK, OK, OK, OK, JOINED]);
+        let mut driver = driver(&[OK, OK, OK, OK, OK, JOINED]);
 
-        block_on(driver.join("mynet", "secret", security)).unwrap();
+        block_on(driver.join("mynet", "secret", security, IpConfig::Dhcp)).unwrap();
 
         assert_eq!(sent(&driver)[3], command);
     }
@@ -174,13 +177,13 @@ fn join_sends_the_security_type() {
 
 #[test]
 fn join_open_does_not_send_the_password() {
-    let mut driver = driver(&[OK, OK, OK, JOINED]);
+    let mut driver = driver(&[OK, OK, OK, OK, JOINED]);
 
-    block_on(driver.join("mynet", "secret", Security::Open)).unwrap();
+    block_on(driver.join("mynet", "secret", Security::Open, IpConfig::Dhcp)).unwrap();
 
     assert_eq!(
         sent(&driver),
-        ["CB=2\r\n", "C1=mynet\r\n", "C3=0\r\n", "C0\r\n"]
+        ["CB=2\r\n", "C1=mynet\r\n", "C3=0\r\n", "C4=1\r\n", "C0\r\n"]
     );
 }
 
@@ -188,7 +191,7 @@ fn join_open_does_not_send_the_password() {
 fn join_fails_when_the_module_rejects_the_security_type() {
     let mut driver = driver(&[OK, OK, OK, ERROR]);
 
-    let result = block_on(driver.join("mynet", "secret", Security::Wpa2));
+    let result = block_on(driver.join("mynet", "secret", Security::Wpa2, IpConfig::Dhcp));
 
     assert!(matches!(result, Err(JoinError::Unknown)));
     // The join command is not sent: the module would use its old security type.
@@ -198,14 +201,14 @@ fn join_fails_when_the_module_rejects_the_security_type() {
 #[test]
 fn reset_joins_with_the_security_type() {
     let wifi = EsWifi::new(Mock {
-        replies: [OK, OK, OK, OK, OK, JOINED]
+        replies: [OK, OK, OK, OK, OK, OK, JOINED]
             .iter()
             .map(|reply| reply.to_vec())
             .collect(),
         ..Mock::default()
     });
 
-    block_on(wifi.reset("mynet", "secret", Security::Wpa2)).unwrap();
+    block_on(wifi.reset("mynet", "secret", Security::Wpa2, IpConfig::Dhcp)).unwrap();
 
     let adapter = block_on(wifi.adapter.lock());
     assert!(adapter.joined);
@@ -1748,13 +1751,13 @@ fn scan_works_before_the_join() {
 fn scan_works_after_a_failed_join() {
     let failed = b"\r\n[JOIN   ] Failed\r\nERROR\r\n> ";
     let wifi = EsWifi::new(Mock {
-        replies: [OK, OK, OK, OK, OK, failed]
+        replies: [OK, OK, OK, OK, OK, OK, failed]
             .iter()
             .map(|reply| reply.to_vec())
             .collect(),
         ..Mock::default()
     });
-    assert!(block_on(wifi.reset("mynet", "secret", Security::Wpa2)).is_err());
+    assert!(block_on(wifi.reset("mynet", "secret", Security::Wpa2, IpConfig::Dhcp)).is_err());
     feed(&wifi, &[F0_REPLY]);
 
     let aps = block_on(wifi.scan()).unwrap();
@@ -1767,7 +1770,7 @@ fn scan_works_after_a_failed_join() {
 fn scan_runs_between_the_start_and_the_join() {
     let wifi = EsWifi::new(Mock {
         // MT=1, then the scan, then the join commands.
-        replies: [OK, F0_REPLY, OK, OK, OK, OK, JOINED]
+        replies: [OK, F0_REPLY, OK, OK, OK, OK, OK, JOINED]
             .iter()
             .map(|reply| reply.to_vec())
             .collect(),
@@ -1776,7 +1779,7 @@ fn scan_runs_between_the_start_and_the_join() {
     });
 
     let (reset, scan) = block_on(embassy_futures::join::join(
-        wifi.reset("mynet", "secret", Security::Wpa2),
+        wifi.reset("mynet", "secret", Security::Wpa2, IpConfig::Dhcp),
         wifi.scan(),
     ));
 
@@ -2217,4 +2220,256 @@ fn accepted_socket_takes_the_global_default() {
     block_on(socket.write(b"hello")).unwrap();
 
     assert!(wifi_sent(&wifi).contains(&"PY=2000\x0D".to_string()));
+}
+
+fn static_ip() -> StaticIp {
+    StaticIp {
+        ip: "192.168.100.250".parse().unwrap(),
+        netmask: "255.255.255.0".parse().unwrap(),
+        gateway: "192.168.100.1".parse().unwrap(),
+        dns1: "192.168.100.1".parse().unwrap(),
+        dns2: None,
+    }
+}
+
+#[test]
+fn join_sends_the_static_ip() {
+    let joined = b"\x0D\x0A[JOIN   ] mynet,192.168.100.250,0,0\x0D\x0AOK\x0D\x0A> ";
+    let mut driver = driver(&[OK, OK, OK, OK, OK, OK, OK, OK, OK, OK, joined]);
+
+    let ip = block_on(driver.join(
+        "mynet",
+        "secret",
+        Security::WpaWpa2,
+        IpConfig::Static(static_ip()),
+    ))
+    .unwrap();
+
+    assert_eq!(ip.to_string(), "192.168.100.250");
+    assert_eq!(
+        sent(&driver),
+        [
+            "CB=2\x0D\x0A",
+            "C1=mynet\x0D\x0A",
+            "C2=secret\x0D",
+            "C3=4\x0D\x0A",
+            "C4=0\x0D\x0A",
+            "C6=192.168.100.250\x0D\x0A",
+            "C7=255.255.255.0\x0D\x0A",
+            "C8=192.168.100.1\x0D\x0A",
+            "C9=192.168.100.1\x0D\x0A",
+            "CA=0.0.0.0\x0D\x0A",
+            "C0\x0D\x0A"
+        ]
+    );
+}
+
+#[test]
+fn join_sends_the_second_dns() {
+    let mut driver = driver(&[OK, OK, OK, OK, OK, OK, OK, OK, OK, OK, JOINED]);
+    let config = StaticIp {
+        dns2: Some("8.8.8.8".parse().unwrap()),
+        ..static_ip()
+    };
+
+    block_on(driver.join("mynet", "secret", Security::Wpa2, IpConfig::Static(config))).unwrap();
+
+    assert_eq!(sent(&driver)[9], "CA=8.8.8.8\x0D\x0A");
+}
+
+#[test]
+fn join_fails_when_the_module_rejects_the_static_ip() {
+    let mut driver = driver(&[OK, OK, OK, OK, OK, ERROR]);
+
+    let result = block_on(driver.join(
+        "mynet",
+        "secret",
+        Security::Wpa2,
+        IpConfig::Static(static_ip()),
+    ));
+
+    assert!(matches!(result, Err(JoinError::InvalidIpConfig)));
+    // The join command is not sent: the module would join with a wrong address.
+    assert_eq!(sent(&driver).last().unwrap(), "C6=192.168.100.250\x0D\x0A");
+}
+
+#[test]
+fn join_fails_when_the_module_rejects_dhcp() {
+    let mut driver = driver(&[OK, OK, OK, OK, ERROR]);
+
+    let result = block_on(driver.join("mynet", "secret", Security::Wpa2, IpConfig::Dhcp));
+
+    assert!(matches!(result, Err(JoinError::InvalidIpConfig)));
+    assert_eq!(sent(&driver).len(), 5);
+}
+
+#[test]
+fn run_rejects_an_invalid_static_ip_without_sending() {
+    let bad = [
+        StaticIp { ip: "0.0.0.0".parse().unwrap(), ..static_ip() },
+        StaticIp { netmask: "255.255.255.255".parse().unwrap(), ..static_ip() },
+        StaticIp { gateway: "0.0.0.0".parse().unwrap(), ..static_ip() },
+        StaticIp { dns1: "255.255.255.255".parse().unwrap(), ..static_ip() },
+        StaticIp { dns2: Some("255.255.255.255".parse().unwrap()), ..static_ip() },
+        StaticIp { ip: "255.255.255.255".parse().unwrap(), ..static_ip() },
+    ];
+    for config in bad {
+        let wifi = EsWifi::new(Mock::default());
+
+        let result = block_on(wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Static(config)));
+
+        assert!(matches!(result, Err(crate::Error::Join(JoinError::InvalidIpConfig))));
+        let adapter = block_on(wifi.adapter.lock());
+        assert_eq!(adapter.bus.resets, 0);
+        assert!(adapter.bus.writes.is_empty());
+    }
+}
+
+#[test]
+fn run_sends_the_static_ip_on_every_join() {
+    // Each start sends MT=1; each join sends 4 credential commands and 6 IP commands, then C0.
+    let mut replies = vec![OK];
+    replies.extend([OK; 10]);
+    replies.push(JOINED);
+    replies.push(OK);
+    replies.extend([OK; 10]);
+    replies.push(JOINED);
+    let wifi = EsWifi::new(Mock::default());
+    feed(&wifi, &replies);
+    assert!(wifi.control.try_send(Control::Rejoin).is_ok());
+    assert!(wifi.control.try_send(Control::Rejoin).is_ok());
+
+    // The second Rejoin fails in `start`: the mock has no reply left for MT=1.
+    let result = block_on(wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Static(static_ip())));
+
+    assert!(result.is_err());
+    let sent = wifi_sent(&wifi);
+    assert_eq!(sent.iter().filter(|c| c.starts_with("C6=192.168.100.250")).count(), 2);
+    assert_eq!(sent.iter().filter(|c| c.starts_with("C0")).count(), 2);
+}
+
+// Captured from a board (firmware C3.5.2.7). The password is the fake `secret`.
+const C_DHCP: &[u8] = b"\x0D\x0Amynet,secret,4,1,0,192.168.100.27,255.255.255.0,192.168.100.1,192.168.100.1,8.8.8.8,2,0,0,US,1\x0D\x0AOK\x0D\x0A> ";
+const C_STATIC: &[u8] = b"\x0D\x0Amynet,secret,4,0,0,192.168.100.250,255.255.255.0,192.168.100.1,192.168.100.1,0.0.0.0,2,0,0,US,1\x0D\x0AOK\x0D\x0A> ";
+const C_RESET: &[u8] = b"\x0D\x0Assid,password,0,1,0,255.255.255.255,255.255.255.255,255.255.255.255,255.255.255.255,255.255.255.255,3,0,0,US,0\x0D\x0AOK\x0D\x0A> ";
+const Z5_REPLY: &[u8] = b"\x0D\x0AC4:7F:51:8D:17:83\x0D\x0AOK\x0D\x0A> ";
+
+#[test]
+fn mac_reads_the_address() {
+    let mut driver = driver(&[Z5_REPLY]);
+
+    let mac = block_on(driver.mac()).unwrap();
+
+    assert_eq!(mac, [0xC4, 0x7F, 0x51, 0x8D, 0x17, 0x83]);
+    assert_eq!(sent(&driver), ["Z5\x0D\x0A"]);
+}
+
+#[test]
+fn mac_fails_on_bad_replies() {
+    let bad: [&[u8]; 3] = [
+        ERROR,
+        b"\x0D\x0AC4:7F:51:8D:17\x0D\x0AOK\x0D\x0A> ",
+        b"\x0D\x0AC4:7F:51:8D:17:83:00\x0D\x0AOK\x0D\x0A> ",
+    ];
+    for reply in bad {
+        let mut driver = driver(&[reply]);
+
+        assert!(matches!(block_on(driver.mac()), Err(SocketError::ReadError)));
+    }
+}
+
+#[test]
+fn mac_works_before_the_join() {
+    let wifi = started_wifi(&[Z5_REPLY]);
+
+    assert_eq!(block_on(wifi.mac()).unwrap()[0], 0xC4);
+    assert_eq!(wifi_sent(&wifi), ["Z5\x0D\x0A"]);
+}
+
+#[test]
+fn mac_waits_for_the_module_start_and_sends_nothing_before() {
+    let wifi = EsWifi::new(Mock::default());
+    feed(&wifi, &[Z5_REPLY]);
+
+    assert!(within(300, wifi.mac()).is_none());
+    assert!(wifi_sent(&wifi).is_empty());
+}
+
+#[test]
+fn network_info_reads_the_dhcp_settings() {
+    let mut driver = driver(&[C_DHCP]);
+
+    let info = block_on(driver.network_info()).unwrap();
+
+    assert!(info.dhcp);
+    assert_eq!(info.ip.to_string(), "192.168.100.27");
+    assert_eq!(info.netmask.to_string(), "255.255.255.0");
+    assert_eq!(info.gateway.to_string(), "192.168.100.1");
+    assert_eq!(info.dns1.to_string(), "192.168.100.1");
+    assert_eq!(info.dns2.to_string(), "8.8.8.8");
+    assert!(info.joined);
+    assert_eq!(sent(&driver), ["C?\x0D\x0A"]);
+}
+
+#[test]
+fn network_info_reads_the_static_settings() {
+    let mut driver = driver(&[C_STATIC]);
+
+    let info = block_on(driver.network_info()).unwrap();
+
+    assert!(!info.dhcp);
+    assert_eq!(info.ip.to_string(), "192.168.100.250");
+    assert_eq!(info.dns2.to_string(), "0.0.0.0");
+    assert!(info.joined);
+}
+
+#[test]
+fn network_info_before_the_join() {
+    let wifi = started_wifi(&[C_RESET]);
+
+    let info = block_on(wifi.network_info()).unwrap();
+
+    assert!(info.dhcp);
+    assert!(info.ip.is_broadcast());
+    assert!(info.dns2.is_broadcast());
+    assert!(!info.joined);
+}
+
+#[test]
+fn network_info_counts_the_fields_from_the_end() {
+    let replies: [&[u8]; 3] = [
+        b"\x0D\x0Amynet,se,cr,et,4,1,0,10.0.0.2,255.0.0.0,10.0.0.1,10.0.0.1,0.0.0.0,2,0,0,US,1\x0D\x0AOK\x0D\x0A> ",
+        b"\x0D\x0Amy,net,secret,4,1,0,10.0.0.2,255.0.0.0,10.0.0.1,10.0.0.1,0.0.0.0,2,0,0,US,1\x0D\x0AOK\x0D\x0A> ",
+        b"\x0D\x0Amynet,xERRORx,4,1,0,10.0.0.2,255.0.0.0,10.0.0.1,10.0.0.1,0.0.0.0,2,0,0,US,1\x0D\x0AOK\x0D\x0A> ",
+    ];
+    for reply in replies {
+        let mut driver = driver(&[reply]);
+
+        let info = block_on(driver.network_info()).unwrap();
+
+        assert_eq!(info.ip.to_string(), "10.0.0.2");
+        assert!(info.joined);
+    }
+}
+
+#[test]
+fn network_info_fails_on_bad_replies() {
+    let bad: [&[u8]; 6] = [
+        ERROR,
+        // 14 fields.
+        b"\x0D\x0Asecret,4,1,0,192.168.100.27,255.255.255.0,192.168.100.1,192.168.100.1,8.8.8.8,2,0,0,US,1\x0D\x0AOK\x0D\x0A> ",
+        // dhcp is 2.
+        b"\x0D\x0Amynet,secret,4,2,0,192.168.100.27,255.255.255.0,192.168.100.1,192.168.100.1,8.8.8.8,2,0,0,US,1\x0D\x0AOK\x0D\x0A> ",
+        // status is x.
+        b"\x0D\x0Amynet,secret,4,1,0,192.168.100.27,255.255.255.0,192.168.100.1,192.168.100.1,8.8.8.8,2,0,0,US,x\x0D\x0AOK\x0D\x0A> ",
+        // ip is 300.1.1.1.
+        b"\x0D\x0Amynet,secret,4,1,0,300.1.1.1,255.255.255.0,192.168.100.1,192.168.100.1,8.8.8.8,2,0,0,US,1\x0D\x0AOK\x0D\x0A> ",
+        // The reply is cut.
+        b"\x0D\x0Amynet,secret,4,1,0,192.168.100.27,255.255.255.0,192.168.100.1,192.168.100.1,8.8.8.8,2,0,0,U",
+    ];
+    for reply in bad {
+        let mut driver = driver(&[reply]);
+
+        assert!(matches!(block_on(driver.network_info()), Err(SocketError::ReadError)));
+    }
 }

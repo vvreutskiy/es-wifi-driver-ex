@@ -115,7 +115,8 @@ impl<B: Bus> DriverState<B> {
     }
 
     /// Send a command and return the reply. A bus error becomes `err`, and the log shows
-    /// the command that failed. The reply is not checked.
+    /// the two letters of the command that failed, not its arguments: they can hold a password.
+    /// The reply is not checked.
     pub(crate) async fn at<'m, const N: usize, E>(
         &'m mut self,
         mut command: String<N>,
@@ -128,7 +129,8 @@ impl<B: Bus> DriverState<B> {
         match self.send(command.as_bytes(), response).await {
             Ok(reply) => Ok(reply),
             Err(_) => {
-                debug!("AT command failed: {:?}", command.as_str());
+                // Every command starts with 2 ASCII letters.
+                debug!("AT command failed: {:?}", &command.as_str()[..2]);
                 Err(err)
             }
         }

@@ -21,12 +21,14 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 * Ping, IPv4: `EsWifi::ping` (commands `T0` to `T3`), one ping per call
 * Write timeout: `EsWifi::set_write_timeout` (default for new sockets) and `EsWifiSocket::set_write_timeout` (command `PY`), 1 ms to 30 s, default 10 s
 * UTC time: `EsWifi::utc_time` (command `GT`), in seconds since 1970
+* MAC address and IP settings: `EsWifi::mac` (command `Z5`) and `EsWifi::network_info` (command `C?`). Both work before the join
+* Static IP and DNS: the `ip_config` parameter of `EsWifi::run` (commands `C4`, `C6` to `CA`)
 * Logging with `defmt` or `log` (feature `defmt` or `log`; use one of them)
 * Full async support, based on `embassy` libraries
 
 ## Security types
 
-`EsWifi::run(ssid, psk, security)` sends the `Security` value as `C3`. The module takes 0 to 5 and rejects other values. Checked on the board (firmware C3.5.2.7) against a WPA2 AES network:
+`EsWifi::run(ssid, psk, security, ip_config)` sends the `Security` value as `C3`. The module takes 0 to 5 and rejects other values. Checked on the board (firmware C3.5.2.7) against a WPA2 AES network:
 
 * `Wpa2` (3) and `WpaWpa2` (4) join.
 * `Open` (0), `Wep` (1), `Wpa` (2) and `Wpa2Tkip` (5) do not join this network. The join fails after 0.02 to 8.4 s and `run` returns `Join(UnableToAssociate)`.
@@ -36,6 +38,17 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 
 * `scan` works as soon as `run` has reset the module: before the join, after a failed join, and after `disconnect`. A scan takes about 2 s and holds the adapter lock. The order of the access points changes from scan to scan.
 * `ping` waits for the join. A ping to a host that does not answer returns `Timeout` after about 1 s. The first ping to a host can time out once: ping again.
+
+## Network info and static IP
+
+Checked on the board (firmware C3.5.2.7):
+
+* A module reset sets the module back to DHCP and clears the static addresses. The driver sends `ip_config` at each join: at the start, after `rejoin`, and after a reset in `run`. `C4` is always sent, because a rejected `C4` value turns DHCP off without an error.
+* An address of 0.0.0.0 or 255.255.255.255 in `StaticIp` gives `Join(InvalidIpConfig)`. `run` sends nothing to the module. The module joins with `C4=0` and no `C6` and gives no error, but the address is 255.255.255.255. The module can also reject a value: `run` then returns `Join(InvalidIpConfig)`.
+* `mac` and `network_info` work as soon as `run` has reset the module, also before the join. Before the first join, `network_info` shows 255.255.255.255 for all addresses and `joined` is `false`.
+* With DHCP, `network_info` shows the addresses and both DNS servers from the DHCP server. A static IP of 192.168.100.250 with the gateway as DNS joined, resolved a name, and answered pings. `mac` gave the same address as the ARP table of the peer.
+* The reply of `C?` holds the Wi-Fi password in plain text, and it crosses the SPI bus. The driver drops it, never logs it, and clears its reply buffer (best effort). The driver logs only the two letters of a failed command.
+* Not checked on the board: `CA` with a second DNS server (the example sends none), `network_info` before the join through the public API (the spike and the host tests cover it), and the log of a bus error.
 
 ## Write timeout and UTC time
 

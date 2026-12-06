@@ -102,6 +102,12 @@ async fn main(spawner: embassy_executor::Spawner) {
         Err(e) => warn!("Scan failed: {:?}", e),
     }
 
+    // The MAC address (command Z5). This works before the join.
+    match network.mac().await {
+        Ok(mac) => info!("MAC: {:02x}", mac),
+        Err(e) => warn!("Cannot read the MAC address: {:?}", e),
+    }
+
     match network.app_info().await {
         Ok(info) => info!(
             "Module: {} {} (api {}, stack {}, rtos {}) {} Hz, {}",
@@ -114,6 +120,21 @@ async fn main(spawner: embassy_executor::Spawner) {
             info.product_name.as_str()
         ),
         Err(e) => warn!("Cannot read the module information: {:?}", e),
+    }
+
+    // The IP settings (command C?). The driver does not return the password.
+    match network.network_info().await {
+        Ok(n) => info!(
+            "Network: dhcp {}, ip {}, mask {}, gateway {}, dns {} {}, joined {}",
+            n.dhcp,
+            defmt::Debug2Format(&n.ip),
+            defmt::Debug2Format(&n.netmask),
+            defmt::Debug2Format(&n.gateway),
+            defmt::Debug2Format(&n.dns1),
+            defmt::Debug2Format(&n.dns2),
+            n.joined
+        ),
+        Err(e) => warn!("Cannot read the network information: {:?}", e),
     }
 
     // Check the DNS lookup (command D0).
@@ -288,8 +309,22 @@ async fn network_task(adapter: &'static WifiAdapter) {
             Some("5") => Security::Wpa2Tkip,
             Some(_) => panic!("WIFI_SECURITY must be 0 to 5"),
         };
+        // The static IP from WIFI_STATIC_IP and the three values with it; without it, DHCP.
+        let ip_config = match option_env!("WIFI_STATIC_IP").filter(|s| !s.is_empty()) {
+            None => IpConfig::Dhcp,
+            Some(ip) => {
+                let addr = |v: Option<&str>, name| v.unwrap_or("").parse().expect(name);
+                IpConfig::Static(StaticIp {
+                    ip: ip.parse().expect("WIFI_STATIC_IP"),
+                    netmask: addr(option_env!("WIFI_NETMASK"), "WIFI_NETMASK"),
+                    gateway: addr(option_env!("WIFI_GATEWAY"), "WIFI_GATEWAY"),
+                    dns1: addr(option_env!("WIFI_DNS"), "WIFI_DNS"),
+                    dns2: None,
+                })
+            }
+        };
         if let Err(e) = adapter
-            .run(env!("WIFI_SSID"), env!("WIFI_PSK"), security)
+            .run(env!("WIFI_SSID"), env!("WIFI_PSK"), security, ip_config)
             .await
         {
             warn!("The driver stopped: {:?}", defmt::Debug2Format(&e));

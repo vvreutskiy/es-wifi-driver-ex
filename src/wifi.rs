@@ -2,7 +2,7 @@ use crate::bus::Bus;
 use crate::error::{JoinError, SocketError};
 use crate::parser::{self, JoinResponse};
 use crate::transport::DriverState;
-use crate::{AccessPoint, MAX_ACCESS_POINTS, Security};
+use crate::{AccessPoint, IpConfig, MAX_ACCESS_POINTS, Security};
 use core::net::{IpAddr, Ipv4Addr};
 use embassy_time::Duration;
 
@@ -19,6 +19,7 @@ where
         ssid: &str,
         password: &str,
         security: Security,
+        ip_config: IpConfig,
     ) -> Result<IpAddr, JoinError> {
         let mut response = [0; 1024];
 
@@ -41,6 +42,21 @@ where
         // A rejected value is an error: the module would join with its old security type.
         self.at_ok(command!(8, "C3={}", security as u8), JoinError::Unknown)
             .await?;
+        // A module reset restores DHCP and clears the static addresses: send them at each join.
+        // C4 is always sent: a rejected C4 command stores 0 (no DHCP) without a sign.
+        let err = JoinError::InvalidIpConfig;
+        match ip_config {
+            IpConfig::Dhcp => self.at_ok(command!(8, "C4=1"), err).await?,
+            IpConfig::Static(s) => {
+                self.at_ok(command!(8, "C4=0"), err).await?;
+                self.at_ok(command!(20, "C6={}", s.ip), err).await?;
+                self.at_ok(command!(20, "C7={}", s.netmask), err).await?;
+                self.at_ok(command!(20, "C8={}", s.gateway), err).await?;
+                self.at_ok(command!(20, "C9={}", s.dns1), err).await?;
+                let dns2 = s.dns2.unwrap_or(Ipv4Addr::UNSPECIFIED);
+                self.at_ok(command!(20, "CA={}", dns2), err).await?;
+            }
+        }
         let response = self
             .at(command!(4, "C0"), &mut response, JoinError::Unknown)
             .await?;
@@ -95,6 +111,28 @@ where
         let mut response = [0u8; 256];
         let reply = self.at(command!(4, "Z?"), &mut response, err).await?;
         parser::z_settings(reply).ok_or(err)
+    }
+
+    pub(crate) async fn mac(&mut self) -> Result<[u8; 6], SocketError> {
+        let err = SocketError::ReadError;
+        let mut response = [0u8; 32];
+        let reply = self.at(command!(4, "Z5"), &mut response, err).await?;
+        parser::z5_mac(reply).ok_or(err)
+    }
+
+    pub(crate) async fn network_info(&mut self) -> Result<crate::NetworkInfo, SocketError> {
+        let err = SocketError::ReadError;
+        // About 120 bytes; 32-byte SSID and 64-byte password: about 210.
+        let mut response = [0u8; 256];
+        let info = self
+            .at(command!(4, "C?"), &mut response, err)
+            .await
+            .ok()
+            .and_then(parser::c_info);
+        // The reply holds the password in plain text. Also cleared after a bus error (partial data).
+        response.fill(0);
+        core::hint::black_box(&response);
+        info.ok_or(err)
     }
 
     pub(crate) async fn scan(

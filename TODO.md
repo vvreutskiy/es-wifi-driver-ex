@@ -5,9 +5,6 @@
 Missing compared with the ST `es_wifi.c` driver and the IWIN command reference. Ranked by value.
 Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 
-1. Network info and MAC: `C?`, `Z5`.
-2. Static IP and DNS: `C4`, `C6`–`C9`.
-
 Lower value:
 - TLS: insecure mode (`P9=0`); real client certificates for mutual TLS (works on the board with the dummy RSA pair).
 - Access point mode: `A0`–`A2`.
@@ -19,6 +16,8 @@ Lower value:
 ## Issues
 
 ### Other issues
+- The join reply parser (`take_until(",")` in src/parser.rs) fails on an SSID with a comma. This is a guess: not checked.
+- The `C2` command string (the password) in `join` is on the stack and is not cleared.
 - With the 4 slots in use, TCP `connect` and `listen` wait for a slot for ever and keep the adapter lock (`SocketPool` never wakes the waiters, and `socket()` is awaited under the lock). Use `try_open` and return `OpenError`, as UDP does.
 - A panic ends in a HardFault in `__aeabi_memclr8` after the panic message. Not investigated.
 - The Wi-Fi join often failed 2 or 3 times before it worked. Each retry takes about 13 s. The read path fixes of 2026-12-06 (stuffing, ready pin wait) may have removed this: the last 4 board runs joined at the first try. Count the join failures over about 10 starts before you close this item.
@@ -36,6 +35,7 @@ Lower value:
 - A stalled write locks the adapter for up to the write timeout (30 s at most): other sockets, DNS and the close in `run` wait.
 
 ### Verify on hardware
+- Network info and static IP: the board checks are in the README. `CA` with a second DNS server is not checked on the board (the example sends `dns2: None`). `network_info` before the join through the public API and the log of a bus error are covered by host tests and the spike only.
 - TLS, checked on the board (2026-12-06): a verified connect and echo, plain TCP and UDP on the same slots after it, a wrong CA gives `ConnectError`, a wrong name passes, a closed port gives `Timeout` after 10 s and the module rejoins, an odd-length `PG` transfer, and a 1708-byte PEM.
 - TLS, not checked: whether a full firmware re-flash with the Inventek updater clears certificate sets 0 to 2 (check with `PE=0`..`PE=2`: `1,1,1` is empty), two TLS connects in one run, a TLS write of 1200 bytes, and TLS and UDP sockets at the same time.
 - UDP, not checked: datagrams of 1461 to 1471 bytes (`R1=1472` fails, `R1=1460` works), all 4 slots in use, a TCP listener and a UDP bound socket together, and what the open UDP sockets do after `rejoin` or a reset.

@@ -126,8 +126,22 @@ async fn network_task(adapter: &'static WifiAdapter) {
         // Set the values in the .env file. See .env.example.
         // Change the security type for another network.
         let security = Security::WpaWpa2;
+        // The static IP from WIFI_STATIC_IP and the three values with it; without it, DHCP.
+        let ip_config = match option_env!("WIFI_STATIC_IP").filter(|s| !s.is_empty()) {
+            None => IpConfig::Dhcp,
+            Some(ip) => {
+                let addr = |v: Option<&str>, name| v.unwrap_or("").parse().expect(name);
+                IpConfig::Static(StaticIp {
+                    ip: ip.parse().expect("WIFI_STATIC_IP"),
+                    netmask: addr(option_env!("WIFI_NETMASK"), "WIFI_NETMASK"),
+                    gateway: addr(option_env!("WIFI_GATEWAY"), "WIFI_GATEWAY"),
+                    dns1: addr(option_env!("WIFI_DNS"), "WIFI_DNS"),
+                    dns2: None,
+                })
+            }
+        };
         if let Err(e) = adapter
-            .run(env!("WIFI_SSID"), env!("WIFI_PSK"), security)
+            .run(env!("WIFI_SSID"), env!("WIFI_PSK"), security, ip_config)
             .await
         {
             warn!("The driver stopped: {:?}", defmt::Debug2Format(&e));

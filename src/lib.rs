@@ -101,6 +101,7 @@ where
         ssid: &str,
         psk: &str,
         security: Security,
+        ip_config: IpConfig,
     ) -> Result<(), Error<B::Error>> {
         self.adapter
             .lock()
@@ -112,7 +113,7 @@ where
         let mut adapter = self.adapter.lock().await;
         debug!("Joining Wi-Fi network...");
         adapter
-            .join(ssid, psk, security)
+            .join(ssid, psk, security, ip_config)
             .await
             .map_err(Error::Join)?;
         debug!("Wi-Fi network joined");
@@ -210,6 +211,46 @@ where
         }
     }
 
+    /// Return the MAC address (command `Z5`). Works at any time after `run` has reset the
+    /// module, also before the join. Waits for the module start, and for ever when `run` is
+    /// not called. Returns `ReadError` when the command fails or the reply has a bad format.
+    ///
+    /// Do not drop the future: the reply stays in the module and corrupts the next command.
+    pub async fn mac(&self) -> Result<[u8; 6], SocketError> {
+        loop {
+            {
+                let mut adapter = self.adapter.lock().await;
+                if adapter.started {
+                    return adapter.mac().await;
+                }
+            }
+            Timer::after(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Return the IP settings (command `C?`). Works at any time after `run` has reset the
+    /// module. Before the first join, the addresses are 255.255.255.255 and `joined` is
+    /// `false`. Waits for the module start, and for ever when `run` is not called. Returns
+    /// `ReadError` when the command fails or the reply has a bad format.
+    ///
+    /// The reply of `C?` holds the Wi-Fi password in plain text. The driver does not return it
+    /// and does not log it. The driver clears its reply buffer, but only as well as safe Rust
+    /// can. A dropped future or a bus timeout can leave the reply, with the password, in the
+    /// module: a later command can read it into its buffer and its trace log.
+    ///
+    /// Do not drop the future: the reply stays in the module and corrupts the next command.
+    pub async fn network_info(&self) -> Result<NetworkInfo, SocketError> {
+        loop {
+            {
+                let mut adapter = self.adapter.lock().await;
+                if adapter.started {
+                    return adapter.network_info().await;
+                }
+            }
+            Timer::after(Duration::from_millis(100)).await;
+        }
+    }
+
     /// Ping a host once (commands `T1` to `T3`, `T0`) and return the round-trip time. Waits
     /// until `run` has joined the network, also after [`EsWifi::disconnect`], until
     /// [`EsWifi::rejoin`].
@@ -248,18 +289,29 @@ where
         self.control.send(Control::Rejoin).await;
     }
 
-    /// Reset the module, join the network with `security`, and run the driver. Returns when a
-    /// join fails.
+    /// Reset the module, join the network with `security` and `ip_config`, and run the driver.
+    /// Returns when a join fails. The module resets its IP settings to DHCP at each reset, so
+    /// the driver sends `ip_config` again at each join (after [`EsWifi::rejoin`] and after a
+    /// module reset). An invalid [`StaticIp`] gives `Join(InvalidIpConfig)`, and the driver
+    /// sends nothing to the module.
     pub async fn run(
         &self,
         ssid: &str,
         psk: &str,
         security: Security,
+        ip_config: IpConfig,
     ) -> Result<(), Error<B::Error>> {
-        self.reset(ssid, psk, security).await?;
+        if let IpConfig::Static(s) = ip_config {
+            // C4=0 with the default address joins with 255.255.255.255 and no error.
+            let ok = |a: core::net::Ipv4Addr| !a.is_unspecified() && !a.is_broadcast();
+            if ![s.ip, s.netmask, s.gateway, s.dns1].into_iter().chain(s.dns2).all(ok) {
+                return Err(Error::Join(JoinError::InvalidIpConfig));
+            }
+        }
+        self.reset(ssid, psk, security, ip_config).await?;
         loop {
             match self.control.receive().await {
-                Control::Rejoin => self.reset(ssid, psk, security).await?,
+                Control::Rejoin => self.reset(ssid, psk, security, ip_config).await?,
                 Control::StopServer => {
                     let mut adapter = self.adapter.lock().await;
                     self.stop_servers(&mut adapter).await;
@@ -291,7 +343,7 @@ where
                     }
                     // Resetting adapter to get it out of the bad state.
                     if retries == 0 {
-                        self.reset(ssid, psk, security).await?;
+                        self.reset(ssid, psk, security, ip_config).await?;
                     }
                 }
             }
@@ -380,6 +432,51 @@ pub struct SystemSettings {
     pub previous_beacon: u16,
     /// Product name, set with the `ZN` command. It can contain spaces.
     pub product_name: heapless::String<32>,
+}
+
+/// The reply of `C?`, without the SSID and the password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NetworkInfo {
+    /// `true` when the module uses DHCP (`C4`).
+    pub dhcp: bool,
+    /// IP address. 255.255.255.255 before the first join.
+    pub ip: core::net::Ipv4Addr,
+    /// Network mask.
+    pub netmask: core::net::Ipv4Addr,
+    /// Gateway.
+    pub gateway: core::net::Ipv4Addr,
+    /// First DNS server.
+    pub dns1: core::net::Ipv4Addr,
+    /// Second DNS server. 0.0.0.0 when there is none.
+    pub dns2: core::net::Ipv4Addr,
+    /// `true` when the module is joined to a network (the last field of `C?`).
+    pub joined: bool,
+}
+
+/// The IP settings of the join. The module resets them to DHCP at each module reset, so the
+/// driver sends them before each join (commands `C4`, `C6` to `CA`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IpConfig {
+    /// DHCP (`C4=1`).
+    Dhcp,
+    /// Fixed addresses (`C4=0`).
+    Static(StaticIp),
+}
+
+/// Fixed IPv4 settings. No address can be 0.0.0.0 or 255.255.255.255: `run` then returns
+/// `Join(InvalidIpConfig)` and sends nothing to the module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StaticIp {
+    /// IP address of the module (`C6`).
+    pub ip: core::net::Ipv4Addr,
+    /// Network mask (`C7`).
+    pub netmask: core::net::Ipv4Addr,
+    /// Gateway (`C8`).
+    pub gateway: core::net::Ipv4Addr,
+    /// First DNS server (`C9`).
+    pub dns1: core::net::Ipv4Addr,
+    /// Second DNS server (`CA`). `None` sends 0.0.0.0.
+    pub dns2: Option<core::net::Ipv4Addr>,
 }
 
 pub(crate) enum Control {

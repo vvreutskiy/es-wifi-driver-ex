@@ -500,6 +500,39 @@ pub(crate) fn z_settings(reply: &[u8]) -> Option<crate::SystemSettings> {
     })
 }
 
+/// Parse the reply of `Z5`: the MAC address, such as `C4:7F:51:8D:17:83`.
+pub(crate) fn z5_mac(reply: &[u8]) -> Option<[u8; 6]> {
+    z_mac(value_line(reply)?)
+}
+
+/// Parse the reply of `C?`:
+/// `ssid,password,security,dhcp,ipver,ip,netmask,gateway,dns1,dns2,retries,autoconnect,auth,country,status`.
+/// The password is in plain text and the SSID can have a comma, so the fields are counted from
+/// the end, and the first two are not read. `command_ok` is not used: the password can hold
+/// the text `ERROR`.
+pub(crate) fn c_info(reply: &[u8]) -> Option<crate::NetworkInfo> {
+    let line = reply
+        .strip_prefix(b"\x0D\x0A")?
+        .strip_suffix(b"\x0D\x0AOK\x0D\x0A> ")?;
+    let flag = |f: &[u8]| match f {
+        b"0" => Some(false),
+        b"1" => Some(true),
+        _ => None,
+    };
+    let mut fields = line.rsplit(|b| *b == b',');
+    let joined = flag(fields.next()?)?;
+    let mut fields = fields.skip(4);
+    let dns2 = z_number(fields.next()?)?;
+    let dns1 = z_number(fields.next()?)?;
+    let gateway = z_number(fields.next()?)?;
+    let netmask = z_number(fields.next()?)?;
+    let ip = z_number(fields.next()?)?;
+    let dhcp = flag(fields.nth(1)?)?;
+    // The SSID and the password must exist.
+    fields.nth(2)?;
+    Some(crate::NetworkInfo { dhcp, ip, netmask, gateway, dns1, dns2, joined })
+}
+
 #[cfg(test)]
 mod tests {
     use core::net::Ipv4Addr;
