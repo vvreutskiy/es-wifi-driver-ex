@@ -29,6 +29,18 @@ const UDP_PORT: Option<&str> = option_env!("UDP_PORT");
 // The board listens on this UDP port, and sends back each datagram that it gets.
 const UDP_BIND_PORT: u16 = 8091;
 
+// A TLS echo server (IPv4 address and port). Without TLS_HOST, the TLS check does not run.
+const TLS_HOST: Option<&str> = option_env!("TLS_HOST");
+const TLS_PORT: Option<&str> = option_env!("TLS_PORT");
+// When set and not empty, tls/* is written to the module flash (certificate set 3). Flash wears:
+// set it once, then remove it.
+const TLS_WRITE_CERTS: Option<&str> = option_env!("TLS_WRITE_CERTS");
+// Dummy files for this example only. The module needs a client certificate and an RSA client
+// key to check the server; the server does not have to check them.
+const TLS_CA: &[u8] = include_bytes!("../tls/ca.pem");
+const TLS_CERT: &[u8] = include_bytes!("../tls/client.pem");
+const TLS_KEY: &[u8] = include_bytes!("../tls/client.key");
+
 bind_interrupts!(struct Irqs {
     DMA2_CHANNEL1 => dma::InterruptHandler<DMA2_CH1>;
     DMA2_CHANNEL2 => dma::InterruptHandler<DMA2_CH2>;
@@ -91,6 +103,14 @@ async fn main(spawner: embassy_executor::Spawner) {
         Err(e) => warn!("DNS lookup failed: {:?}", e),
     }
 
+    // Check the TLS client once. A failure is not fatal.
+    if let Some(host) = TLS_HOST.filter(|h| !h.is_empty()) {
+        let tls_target = SocketAddr::new(host.parse().unwrap(), TLS_PORT.unwrap().parse().unwrap());
+        if let Err(e) = tls_echo(network, tls_target).await {
+            warn!("TLS check failed: {:?}", e);
+        }
+    }
+
     let target = SocketAddr::new(
         env!("TARGET_HOST").parse().unwrap(),
         env!("TARGET_PORT").parse().unwrap(),
@@ -115,6 +135,15 @@ async fn main(spawner: embassy_executor::Spawner) {
 /// Connect, send the message, and read the echo.
 async fn exchange(network: &WifiAdapter, target: SocketAddr) -> Result<(), SocketError> {
     let mut connection = network.connect(target).await?;
+    match echo(&mut connection).await? {
+        Some(received) => info!("Echo received: {} bytes", received),
+        None => warn!("The echo differs from the message"),
+    }
+    Ok(())
+}
+
+/// Send the message and read the echo. Returns the size of the echo, or `None` when it differs.
+async fn echo(connection: &mut EsWifiSocket<'_, impl Bus>) -> Result<Option<usize>, SocketError> {
     connection.write_all(MESSAGE).await?;
 
     let mut rx = [0; 256];
@@ -124,10 +153,22 @@ async fn exchange(network: &WifiAdapter, target: SocketAddr) -> Result<(), Socke
     while received < expected {
         received += connection.read(&mut rx[received..expected]).await?;
     }
-    if rx[..expected] == MESSAGE[..expected] {
-        info!("Echo received: {} bytes", received);
-    } else {
-        warn!("The echo differs from the message");
+    Ok((rx[..expected] == MESSAGE[..expected]).then_some(received))
+}
+
+/// Connect with TLS, send the message, and read the echo. The module checks the server against
+/// the CA in `tls/ca.pem`.
+async fn tls_echo(network: &WifiAdapter, target: SocketAddr) -> Result<(), SocketError> {
+    if TLS_WRITE_CERTS.is_some_and(|v| !v.is_empty()) {
+        network
+            .set_tls_credentials(TLS_CA, TLS_CERT, TLS_KEY)
+            .await?;
+        info!("TLS credentials written to certificate set 3");
+    }
+    let mut connection = network.tls_connect(target).await?;
+    match echo(&mut connection).await? {
+        Some(received) => info!("TLS echo received: {} bytes", received),
+        None => warn!("The TLS echo differs from the message"),
     }
     Ok(())
 }
