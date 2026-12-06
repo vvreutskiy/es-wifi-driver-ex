@@ -14,9 +14,24 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 * TCP server: `EsWifi::listen` and `EsWifiListener::accept`, one client at a time
 * DNS lookup, IPv4 only: `embedded_nal_async::Dns` (command `D0`)
 * UDP, IPv4 only: `embedded_nal_async::UdpStack`, with connected and bound sockets and datagrams of 1 to 1460 bytes. Use `UdpStack::connect(&network, ..)`: `network.connect(..)` is TCP
+* TLS client, IPv4 only: `EsWifi::set_tls_credentials` and `EsWifi::tls_connect`. The module checks the server against one CA (see TLS limits)
 * Link status, signal strength and disconnect: `EsWifi::link_up`, `EsWifi::rssi`, `EsWifi::disconnect` and `EsWifi::rejoin`
 * Logging with `defmt` or `log` (feature `defmt` or `log`; use one of them)
 * Full async support, based on `embassy` libraries
+
+## TLS limits
+
+Checked on the board (firmware C3.5.2.7):
+
+* TLS 1.2 only, with CBC cipher suites.
+* The server key must be ECDSA P-256 with SHA-256 signatures. RSA and P-384 servers fail.
+* No SNI: a server that needs it rejects the handshake.
+* No host name check: any server with a certificate from the CA passes. Use a private CA.
+* The server handshake must stay under about 1 KB: one leaf certificate, no chain.
+* A closed port, or a server handshake of about 1 KB or more, hangs the module. `tls_connect` returns `Timeout` after 10 s, and the driver resets the module and joins again. All sockets end.
+* Certificate sets 0 to 2 are write-once. The driver uses set 3.
+* The client identity must be RSA-2048 (`BEGIN RSA PRIVATE KEY`), because the module needs a CA, a client certificate and a client key together. The server does not have to check them.
+* `set_tls_credentials` writes flash: call it only when the files change.
 
 ## Examples
 

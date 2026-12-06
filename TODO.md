@@ -5,13 +5,13 @@
 Missing compared with the ST `es_wifi.c` driver and the IWIN command reference. Ranked by value.
 Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 
-1. TLS client: `PF`, `PG` for credentials, `P9` for the verification level.
-2. Network info and MAC: `C?`, `Z5`.
-3. Static IP and DNS: `C4`, `C6`–`C9`.
-4. Scan and all security types: `F0`, `C3=0..4`. Today only `C3=4` is sent.
-5. Send timeout: `S2=ms` before `S3`.
+1. Network info and MAC: `C?`, `Z5`.
+2. Static IP and DNS: `C4`, `C6`–`C9`.
+3. Scan and all security types: `F0`, `C3=0..4`. Today only `C3=4` is sent.
+4. Send timeout: `S2=ms` before `S3`.
 
 Lower value:
+- TLS: insecure mode (`P9=0`); real client certificates for mutual TLS (works on the board with the dummy RSA pair).
 - Ping: `T0`–`T3`.
 - Access point mode: `A0`–`A2`.
 - Multi-client server: `P7`.
@@ -30,8 +30,13 @@ Lower value:
 - A binary datagram that holds an aligned word 0x15 0x15 arrives 2 bytes short: `Pins::read` (src/bus.rs ~190) drops it as stuffing.
 - A read on a closed client returns `ReadError`, not `Ok(0)`.
 - `parser::atoi_u8` overflows for values above 255 and panics in debug builds (used by `ip_addr` in the join and connect reply parsers).
+- TLS: the module sends no SNI and checks no host name; P-384 and RSA servers fail (C3.5.2.7).
+- TLS: `P6=1` to a closed port, or a server handshake of about 1 KB or more, hangs the module; the driver resets it after 10 s. Find a way to detect a closed port first.
+- `PG` writes flash on each call; a same-content rewrite on set 3 is not known to skip the write.
+- A TLS or TCP socket after `rejoin` or a reset gives `WriteError`/`ReadError`, and its Drop sends `P6=0` on a dead slot: 3 failed closes reset and rejoin again.
 
 ### Verify on hardware
+- TLS, not checked: a PEM above 1688 bytes through `set_tls_credentials`, a TLS write of 1200 bytes, and TLS and UDP sockets at the same time.
 - UDP, not checked: datagrams of 1461 to 1471 bytes (`R1=1472` fails, `R1=1460` works), all 4 slots in use, a TCP listener and a UDP bound socket together, and what the open UDP sockets do after `rejoin` or a reset.
 - UDP: a second connected socket with the same remote port fails in the module and can block it (checked on the board). The driver refuses it (`ConnectError`).
 - `R2=100` stays on the slot, so a TCP socket that later takes the slot reads with a 100 ms timeout (src/tcp.rs never sends R2; consider sending R2 in TCP connect).
