@@ -17,7 +17,7 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 - The join reply parser (`take_until(",")` in src/parser.rs) fails on an SSID with a comma. This is a guess: not checked.
 - The `C2` command string (the password) in `join` is on the stack and is not cleared.
 - A panic ends in a HardFault in `__aeabi_memclr8` after the panic message. Not investigated.
-- The Wi-Fi join often failed 2 or 3 times before it worked. A failed join takes about 20 s with `CB=2` (board: 6 to 10 s per try). The read path fixes of 2026-12-06 (stuffing, ready pin wait) may have removed this: the last 4 board runs joined at the first try. Counted with commit 49ed487 (2026-12-06): 3 failures in 12 starts, in 2 of the starts, always `Join(UnableToAssociate)`, 8 to 17 s each; the joins took 3.5 to 17.6 s. So the stuffing fix did not remove it. No count on the old commit.
+- The Wi-Fi join often failed 2 or 3 times before it worked. A failed join takes about 20 s with `CB=2` (board: 6 to 10 s per try). The read path fixes of 2026-12-06 (stuffing, ready pin wait) may have removed this: the last 4 board runs joined at the first try. Counted with commit 49ed487 (2026-12-06): 3 failures in 12 starts, in 2 of the starts, always `Join(UnableToAssociate)`, 8 to 17 s each; the joins took 3.5 to 17.6 s. So the stuffing fix did not remove it. No count on the old commit. With commit 40c8fab (2026-12-07): the first join after a reset failed in 5 of 11 joins (12 to 17 s, then the next try worked). The cause can be the access point.
 - UDP `receive_into` has no timeout and its future must not be dropped. Add a receive with a timeout that ends between two `R0` commands.
 - A read on a closed client returns `ReadError`, not `Ok(0)`.
 - `parser::atoi_u8` overflows for values above 255 and panics in debug builds (used by `ip_addr` in the join and connect reply parsers).
@@ -83,6 +83,13 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 - Not checked: a scan with a non-ASCII SSID (a name that is not UTF-8 is skipped), a ping while a socket is open, and the `F1`, `F2` and `F4` filters.
 - Not checked: the first ping to a live host timed out twice in 1 of 6 board runs (the request left the module about 0.95 s late; maybe the ARP lookup). The next pings worked. `ping` says so in its doc.
 - `CC` auto-connect, checked on the board (2026-12-07): `CC=2` and `CC=3` do not join again after `CD` (45 s), a reset clears `CC`, and a join after `CC=2` works with no double join. Not checked: `CC` on a real loss of the access point (the link check can race the module join), and the raw reply bytes after `CD`. A TCP socket survives `CD` and a manual `C0` with the same IP address.
+- TLS insecure, link check, join retries and auto-connect, checked on the board with commit 40c8fab (2026-12-07, release build, `CD` sent by a wrapper bus as the link loss):
+  - `tls_connect_insecure` sends `P9=0` and no `PF`: it connects to the good server (346 ms) and to a self-signed server (376 ms), and the echo works. After it, `tls_connect` to the self-signed server gives `ConnectError` in 316 ms, and to the good server it works.
+  - Link check at 5 s, 5 rounds: the driver saw `CS` 0 after 2.1 to 4.4 s and was joined again after 5.9 to 7.8 s (25.8 and 36.8 s when the first join failed and the next check joined). A TCP echo works after each rejoin. The drop of the old socket sends no `P6=0` and no extra reset.
+  - After `disconnect()`, no command in 3 checks; `rejoin()` joins in 5.2 s.
+  - `set_join_retries` 1, 5, 0, 255 send `CB=1`, `CB=5`, `CB=1`, `CB=10`. A wrong SSID: `run` returns `Join(UnableToAssociate)` after 14.4 s (1 try) and 42.5 s (5 tries).
+  - `set_auto_connect(true)` sends `CC=2` after `CB` at each join; `C?` shows 2.
+  - Not checked: the access point away for several checks (needs a real access point loss). TCP, DNS and MQTT work after a rejoin.
 - Link check: a `CS` that fails on the bus (60 s ready timeout, adapter lock held) repeats at each check and never resets the module.
 - Link check: after `CS` says 0, the user can call `disconnect()` before `reset` takes the lock: the driver then joins.
 
