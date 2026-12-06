@@ -1298,3 +1298,110 @@ fn udp_sockets_fail_after_a_reset() {
     assert!(matches!(result, Err(SocketError::SocketClosed)));
     assert_eq!(wifi_sent(&wifi).len(), writes);
 }
+
+// The TLS replies were captured from a B-L475E-IOT01A board (firmware C3.5.2.7), joined.
+const PLAIN_OK: &[u8] = b"\x0D\x0A\x0D\x0AOK\x0D\x0A> ";
+const PG_MATCH: &[u8] = b"\x0D\x0A[CERTS   ] Match\x0D\x0AOK\x0D\x0A> ";
+const PG_USED: &[u8] =
+    b"\x0D\x0A[CERTS   ] Selected item unavailable (used)\x0D\x0AERROR\x0D\x0A> ";
+
+/// A text that passes the PEM check, with `n` bytes.
+fn pem(n: usize) -> Vec<u8> {
+    let mut pem = b"-----BEGIN ".to_vec();
+    pem.resize(n, b'A');
+    pem
+}
+
+#[test]
+fn set_tls_credentials_writes_set_3_with_a_nul() {
+    let wifi = joined_wifi(&[PLAIN_OK, PLAIN_OK, PLAIN_OK]);
+    let (ca, cert, key) = (pem(12), pem(13), pem(14));
+
+    block_on(wifi.set_tls_credentials(&ca, &cert, &key)).unwrap();
+
+    // One part for each write; the length counts the NUL.
+    let writes = block_on(wifi.adapter.lock()).bus.writes.clone();
+    assert_eq!(writes.len(), 3);
+    for (write, (header, pem)) in writes.iter().zip([
+        (&b"PG=3,0,13\x0D"[..], &ca),
+        (&b"PG=3,1,14\x0D"[..], &cert),
+        (&b"PG=3,2,15\x0D"[..], &key),
+    ]) {
+        assert_eq!(write.len(), 1);
+        assert_eq!(write[0], [header, pem, b"\x00"].concat());
+    }
+}
+
+#[test]
+fn set_tls_credentials_accepts_match() {
+    let wifi = joined_wifi(&[PG_MATCH, PG_MATCH, PG_MATCH]);
+
+    let result = block_on(wifi.set_tls_credentials(&pem(12), &pem(13), &pem(14)));
+
+    assert!(result.is_ok());
+}
+
+#[test]
+fn set_tls_credentials_stops_at_the_first_error() {
+    let wifi = joined_wifi(&[PLAIN_OK, PG_USED]);
+
+    let result = block_on(wifi.set_tls_credentials(&pem(12), &pem(13), &pem(14)));
+
+    assert!(matches!(result, Err(SocketError::CertificateError)));
+    let writes = wifi_sent(&wifi);
+    assert_eq!(writes.len(), 2);
+    assert!(!writes.iter().any(|w| w.starts_with("PG=3,2")));
+}
+
+#[test]
+fn set_tls_credentials_fails_on_a_bus_error() {
+    let wifi = joined_wifi(&[]);
+
+    let result = block_on(wifi.set_tls_credentials(&pem(12), &pem(13), &pem(14)));
+
+    assert!(matches!(result, Err(SocketError::WriteError)));
+}
+
+#[test]
+fn set_tls_credentials_rejects_bad_pem_without_sending() {
+    // Not joined: when the check is missing, the call waits and the timer wins.
+    let wifi = EsWifi::new(Mock::default());
+    let good = pem(20);
+    let bad: [&[u8]; 3] = [&[], b"\x30\x82\x01\x00", &pem(crate::tls::MAX_PEM + 1)];
+
+    for bad in bad {
+        for position in 0..3 {
+            let mut pems = [&good[..]; 3];
+            pems[position] = bad;
+            let result = within(300, wifi.set_tls_credentials(pems[0], pems[1], pems[2]));
+            assert!(
+                matches!(result, Some(Err(SocketError::CertificateError))),
+                "{position} {}",
+                bad.len()
+            );
+        }
+    }
+    assert!(block_on(wifi.adapter.lock()).bus.writes.is_empty());
+}
+
+#[test]
+fn set_tls_credentials_takes_the_largest_pem() {
+    let wifi = joined_wifi(&[PLAIN_OK, PLAIN_OK, PLAIN_OK]);
+    let big = pem(crate::tls::MAX_PEM);
+
+    block_on(wifi.set_tls_credentials(&big, &big, &big)).unwrap();
+
+    let writes = block_on(wifi.adapter.lock()).bus.writes.clone();
+    assert_eq!(writes.len(), 3);
+    assert_eq!(writes[0][0], [&b"PG=3,0,2048\x0D"[..], &big, b"\x00"].concat());
+}
+
+#[test]
+fn set_tls_credentials_waits_for_the_join_and_sends_nothing_before() {
+    let wifi = EsWifi::new(Mock::default());
+
+    let result = within(300, wifi.set_tls_credentials(&pem(12), &pem(13), &pem(14)));
+
+    assert!(result.is_none());
+    assert!(block_on(wifi.adapter.lock()).bus.writes.is_empty());
+}

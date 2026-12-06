@@ -24,6 +24,8 @@ pub enum SocketError {
     Timeout,
     /// The module could not resolve the name, or the request is not supported
     DnsError,
+    /// The module did not take a TLS certificate or key, or it is not a PEM text of 1 to 2047 bytes
+    CertificateError,
 }
 
 /// Wi-Fi join errors

@@ -22,6 +22,7 @@ mod server;
 mod socket;
 mod socket_pool;
 mod tcp;
+mod tls;
 mod transport;
 mod udp;
 mod wifi;
