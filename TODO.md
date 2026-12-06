@@ -5,7 +5,7 @@
 Missing compared with the ST `es_wifi.c` driver and the IWIN command reference.
 Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 
-- TLS: insecure mode (`P9=0`); real client certificates for mutual TLS (works on the board with the dummy RSA pair).
+- TLS: real client certificates for mutual TLS (works on the board with the dummy RSA pair).
 - Access point mode: `A0`–`A2`.
 - Multi-client server: `P7`.
 - MQTT: TLS, will, retain, QoS 1 and 2 for the subscribe, the topic of a received message, and a blocking receive.

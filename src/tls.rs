@@ -54,19 +54,24 @@ impl<B> DriverState<B>
 where
     B: Bus,
 {
-    /// Set up a TLS client on socket `handle` and connect. `PF` is sent each time, because a
-    /// module reset forgets it and the module then uses certificate set 0. `P6=1` is the only
-    /// command that waits for the handshake. `Timeout`: the module did not answer.
+    /// Set up a TLS client on socket `handle` and connect. With `verify`, `PF` is sent each time,
+    /// because a module reset forgets it and the module then uses certificate set 0. Without it,
+    /// `P9=0` needs no certificate set. `P6=1` is the only command that waits for the handshake.
+    /// `Timeout`: the module did not answer.
     pub(crate) async fn tls_setup(
         &mut self,
         handle: u8,
         remote: SocketAddrV4,
+        verify: bool,
     ) -> Result<(), SocketError> {
         let err = SocketError::ConnectError;
         self.at_ok(command!(8, "P0={}", handle), err).await?;
-        self.at_ok(command!(8, "PF=0,3"), err).await?;
+        if verify {
+            self.at_ok(command!(8, "PF=0,3"), err).await?;
+        }
         self.at_ok(command!(8, "P1=3"), err).await?;
-        self.at_ok(command!(8, "P9=2"), err).await?;
+        self.at_ok(command!(8, "P9={}", if verify { 2 } else { 0 }), err)
+            .await?;
         self.at_ok(command!(32, "P3={}", remote.ip()), err).await?;
         self.at_ok(command!(16, "P4={}", remote.port()), err)
             .await?;
@@ -179,11 +184,34 @@ where
         &self,
         remote: SocketAddr,
     ) -> Result<EsWifiSocket<'_, B>, SocketError> {
+        self.tls_open(remote, true).await
+    }
+
+    /// Open a TLS client connection to `remote` without a server check (`P9=0`). The module
+    /// accepts any certificate and does not check the host name, so any server passes. An
+    /// attacker on the network can read and change the data. Use it only for tests or on a
+    /// network that you trust.
+    ///
+    /// It does not use the credentials of [`EsWifi::set_tls_credentials`]. `P9=0` does not stay in
+    /// the module: the next [`EsWifi::tls_connect`] verifies the server again. The other limits
+    /// and the errors are the same as for [`EsWifi::tls_connect`].
+    pub async fn tls_connect_insecure(
+        &self,
+        remote: SocketAddr,
+    ) -> Result<EsWifiSocket<'_, B>, SocketError> {
+        self.tls_open(remote, false).await
+    }
+
+    async fn tls_open(
+        &self,
+        remote: SocketAddr,
+        verify: bool,
+    ) -> Result<EsWifiSocket<'_, B>, SocketError> {
         // Check first: a bad address must not wait for the join and must not be sent.
         let remote = udp::remote_v4(remote).ok_or(SocketError::ConnectError)?;
         let handle = self.new_socket().await?;
         let mut adapter = self.adapter.lock().await;
-        match adapter.tls_setup(handle, remote).await {
+        match adapter.tls_setup(handle, remote, verify).await {
             Ok(()) => {}
             Err(SocketError::Timeout) => {
                 // The module is wedged and does not answer `P6=0`: reset it. An open slot needs

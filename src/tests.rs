@@ -1512,6 +1512,27 @@ fn tls_connect_sends_the_tls_settings() {
 }
 
 #[test]
+fn tls_connect_insecure_sends_p9_0_and_no_pf() {
+    let wifi = joined_wifi(&[OK, OK, OK, OK, OK, TLS_OPENED]);
+
+    let socket = block_on(wifi.tls_connect_insecure(TLS_PEER.parse().unwrap())).unwrap();
+
+    assert_eq!(
+        wifi_sent(&wifi),
+        [
+            "P0=0\x0D\x0A",
+            "P1=3\x0D\x0A",
+            "P9=0\x0D\x0A",
+            "P3=192.168.100.102\x0D\x0A",
+            "P4=8461\x0D",
+            "P6=1\x0D\x0A"
+        ]
+    );
+    assert!(block_on(wifi.adapter.lock()).socket_pool.is_connected(0));
+    drop(socket);
+}
+
+#[test]
 fn tls_connect_fails_on_a_rejected_handshake_and_frees_the_slot() {
     let wifi = joined_wifi(&[OK, OK, OK, OK, OK, OK, TLS_REJECTED, PLAIN_OK, PLAIN_OK]);
 
