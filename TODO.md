@@ -35,8 +35,10 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 - MQTT: the `PM=4` command string (the password) is on the stack and is not cleared, like the `C2` string.
 - MQTT: a dropped session that hangs holds the adapter for about 30 s (3 closes of 10 s each, then a reset).
 - MQTT: a `Control::Close` that is lost because the channel is full leaves the driver with an old session, and `mqtt_connect` then waits for ever. `Drop` uses `try_send`.
+- `Pins::read_prompt` (src/bus.rs) has no timeout and no yield: a module that stuffs after a reset holds the executor.
+- `stop_server` has a 10 s limit (src/server.rs). With the yield it can now drop a stuffing read, and no reset follows.
 - MQTT: an empty message is lost (`R0` gives the same reply as for no message).
-- MQTT: after `utc_time()` (`GT`), `mqtt_connect` hung at `P6=1` in 10 of 10 board runs (7 of 7 before the bus fix, 3 of 3 after it). The broker saw a TCP connect and no CONNECT. The call ends as `Timeout` after 10 s, with a reset. `network_info()` before the connect worked (4 of 4). The cause is not known. Find it, or send a command that undoes the effect of `GT`.
+- MQTT: after `utc_time()` (`GT`), `mqtt_connect` hung at `P6=1` in 10 of 10 board runs (7 of 7 before the bus fix, 3 of 3 after it). `network_info()` then `utc_time()` then connect worked in 1 of 3. The broker saw a TCP connect and no CONNECT. The call ends as `Timeout` after 10 s, with a reset. `network_info()` before the connect worked (4 of 4). The cause is not known. Find it, or send a command that undoes the effect of `GT`.
 - MQTT: the broker sees SUBSCRIBEs to the topic `"` when there is no topic, and the same SUBSCRIBE up to 3 times when there are fewer than 3 topics. The module has no clear for a topic. A module reset between sessions sends only the set indexes (checked on the board), but costs 3.5 to 10.5 s.
 
 ### Verify on hardware
@@ -46,12 +48,12 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
   - V4 broker stopped: `Timeout` after 10.0 s, a reset, a TCP echo. After the broker start, connect 308 ms.
   - V5 `keep_alive_secs` 60 and 90 s idle: PINGREQ at +60 s, publish and receive work. `keep_alive_secs` 0: no PINGREQ in 70 s.
   - V6 broker restart: `Timeout` after 10000 ms with the bus fix (60010 ms before it), one reset, a new session in 9.3 s with the join.
-  - V7 MQTT loop (60 rounds) with a TCP echo loop (60 echoes): 0 errors. V7b with a broker restart: the TCP echo stopped for about 65 s.
-  - V8 sizes: publish 1200 bytes OK (245 ms), receive 1400 bytes OK, empty poll 111 ms, 2000 bytes: `Timeout` after 10000 ms, a reset (not `ReadError`).
+  - V7 MQTT loop (60 rounds) with a TCP echo loop (60 echoes): 0 errors. V7b with a broker restart: the TCP echo stopped for about 65 s (before the bus fix; not measured again).
+  - V8 sizes: publish 1200 bytes OK (245 ms), receive 1400 bytes OK, empty poll 111 ms, 2000 bytes: `Timeout` after 10000 ms, a reset (not `ReadError`; `ReadError` is not seen on the board).
   - V9 `["es/in", "es/in2"]`: 2 SUBSCRIBEs. `[]`: no message, publish and TCP echo work. V10: 0 secrets in 112 files. V11: tree clean.
   - Clear spike: no `PM=1` command clears an index. `PM=1,<i>,"` stores `"`. A copy of topic 0 gives one message and 3 SUBSCRIBEs. A module reset between sessions gives only the set indexes.
   - Bus fix: speed is the same (TCP 1000 bytes about 490 ms, MQTT publish about 230 ms).
-  - Not checked on the board: the final code of this commit (copy of topic 0, `"` for no topic), and a login with `utc_time` never called.
+  - Not checked on the board: the final code of this commit (copy of topic 0, `"` for no topic), a login with `utc_time` never called, V7b with the bus fix, and a broker that refuses the topic `"` (SUBACK 0x80).
 - MQTT, guesses not checked: an empty topic at `P6=1` (the driver sends `PM=0,es-wifi` first), a publish to a topic with `+` or `#` (the driver refuses it, because it can make the broker drop the client), `P6=0` on one slot while another slot has TCP, and the largest message of 1460 bytes (20 bytes are checked).
 - Static IP DNS, checked on the board (2026-12-06): with `dns2: None`, 4 of 90 lookups failed (`DnsError` after 10 s, at random positions; the next lookup worked each time). DHCP: 0 of 80. Static with `dns2` 8.8.8.8: 0 of 60; with `dns2` 192.168.100.1: 1 of 60 (a fast `DnsError` after 14 ms, not explained). tcpdump: the module sends one query to `dns1` and, with `CA=0.0.0.0`, a broadcast to 0.0.0.0:53 at the same time; no retransmit. The first lookup after the join worked in 12 of 12 runs, so it is not an ARP effect. The driver does not retry (a retry holds the adapter lock up to 20 s): set `dns2` or retry in the app.
 - A bus timeout during the join shows as `Join(InvalidSsid)` (the `CB=2` and `C1` errors map to it). Seen once on the board after the MCU was halted while the module was joined: the first `scan` gave `ReadError` after 60 s, then `InvalidSsid`, then the driver reset the module and worked.

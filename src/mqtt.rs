@@ -40,7 +40,8 @@ pub struct MqttConfig<'a> {
     /// no command that clears a topic, so the driver sends all 3 `PM=1` indexes. It sends a copy
     /// of topic 0 for each unused index: the broker sees the same SUBSCRIBE again, and a message
     /// arrives once. With no topic, the driver sends the topic `"` for all 3, and the broker sees
-    /// SUBSCRIBEs to the topic `"`.
+    /// SUBSCRIBEs to the topic `"`: a message arrives when somebody publishes to that topic. Deny
+    /// that topic in the broker ACL.
     pub subscribe: &'a [&'a str],
     /// User name (`PM=3`), 1 to 32 bytes. `Some` turns the login on (`PM=2,1`).
     pub user: Option<&'a str>,
@@ -219,7 +220,7 @@ where
     /// network again. That ends every socket, and the open ones return errors: drop them.
     ///
     /// Do not call [`EsWifi::utc_time`] before `mqtt_connect`: after it, the module did not
-    /// answer `P6=1` in 10 of 10 board runs, and the call ended as `Timeout` with a reset. The
+    /// answer `P6=1` in almost all board runs, and the call ended as `Timeout` with a reset. The
     /// cause is not known.
     ///
     /// The adapter is locked during the connect (up to 10 s). Do not drop the future (for
@@ -299,8 +300,8 @@ where
 /// The module does not reconnect. When the broker goes away (a restart, for example), the
 /// module stops answering. The next call returns `Timeout` after 10 s, and the driver resets
 /// the module and joins the network again. That ends every socket. Drop the session and call
-/// [`EsWifi::mqtt_connect`] again. A TCP call that waits for the hung module can take up to
-/// 60 s (the ready timeout of the bus) before it fails.
+/// [`EsWifi::mqtt_connect`] again. Each TCP call that waits for the hung module takes about
+/// 60 s and then fails, and the reset comes after it. Only an MQTT `Timeout` starts the reset.
 ///
 /// After a reset, a disconnect or a rejoin, every call returns `SocketClosed`. Do not drop the
 /// futures (for example with `with_timeout`): the reply stays in the module and corrupts the
@@ -365,8 +366,8 @@ where
     /// Ask the module once for a message (about 0.13 s when there is none). `Ok(None)`: no
     /// message. `Ok(Some(len))`: the length of the message, of which `min(len, buf.len())`
     /// bytes are in `buf`. The module sends no topic, and one message for each call, in order.
-    /// An empty message is lost. A message of more than 1460 bytes returns `ReadError`, or, for
-    /// a longer one (2000 bytes on the board), `Timeout` and a reset of the module. Set
+    /// An empty message is lost. A message of more than 1460 bytes can return `ReadError` (not
+    /// seen on the board); 2000 bytes gave `Timeout` and a reset of the module. Set
     /// `message_size_limit` in the broker. Call it again after a pause, for example with a `Timer`.
     ///
     /// The adapter is locked for the call.

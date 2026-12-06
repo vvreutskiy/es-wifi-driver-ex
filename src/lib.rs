@@ -159,8 +159,8 @@ where
     /// also after [`EsWifi::disconnect`], until [`EsWifi::rejoin`]. Takes up to about 0.1 s. Returns `ReadError` when
     /// the command fails or the reply has a bad format.
     ///
-    /// Do not call it before [`EsWifi::mqtt_connect`]: after it, the MQTT connect hung in 10 of
-    /// 10 board runs (see TODO).
+    /// Do not call it before [`EsWifi::mqtt_connect`]: after it, the MQTT connect hung in almost
+    /// all board runs (see TODO).
     ///
     /// Do not drop the future: the reply stays in the module and corrupts the next command.
     pub async fn utc_time(&self) -> Result<Option<u64>, SocketError> {

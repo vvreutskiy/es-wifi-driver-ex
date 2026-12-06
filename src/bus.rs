@@ -196,8 +196,8 @@ where
                 if start.elapsed() > self.ready_timeout {
                     return Err(PinError::Timeout);
                 }
-                // Without an await, an outer `with_timeout` never fires: a hung module held the
-                // bus until the ready timeout.
+                // The SPI transfer is ready at once on the board, so the loop never gives way: an outer
+                // `with_timeout` never fired, and a hung module held the bus until the ready timeout.
                 let mut yielded = false;
                 core::future::poll_fn(|cx| {
                     if yielded {
@@ -568,7 +568,7 @@ mod tests {
             ..Spi::default()
         };
         let mut bus = Pins::new(spi, Out, Out, Out, Ready(true))
-            .with_ready_timeout(Duration::from_secs(30));
+            .with_ready_timeout(Duration::from_secs(2));
         let mut response = [0u8; 8];
 
         let result = block_on(with_timeout(
