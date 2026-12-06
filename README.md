@@ -16,8 +16,24 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 * UDP, IPv4 only: `embedded_nal_async::UdpStack`, with connected and bound sockets and datagrams of 1 to 1460 bytes. Use `UdpStack::connect(&network, ..)`: `network.connect(..)` is TCP
 * TLS client, IPv4 only: `EsWifi::set_tls_credentials` and `EsWifi::tls_connect`. The module checks the server against one CA (see TLS limits)
 * Link status, signal strength and disconnect: `EsWifi::link_up`, `EsWifi::rssi`, `EsWifi::disconnect` and `EsWifi::rejoin`
+* Wi-Fi scan: `EsWifi::scan` (command `F0`). It returns the 10 strongest access points, also before the join
+* All security types of the module (`C3=0..5`): the `security` parameter of `EsWifi::run` (see Security types)
+* Ping, IPv4: `EsWifi::ping` (commands `T0` to `T3`), one ping per call
 * Logging with `defmt` or `log` (feature `defmt` or `log`; use one of them)
 * Full async support, based on `embassy` libraries
+
+## Security types
+
+`EsWifi::run(ssid, psk, security)` sends the `Security` value as `C3`. The module takes 0 to 5 and rejects other values. Checked on the board (firmware C3.5.2.7) against a WPA2 AES network:
+
+* `Wpa2` (3) and `WpaWpa2` (4) join.
+* `Open` (0), `Wep` (1), `Wpa` (2) and `Wpa2Tkip` (5) do not join this network. The join fails after 0.02 to 8.4 s and `run` returns `Join(UnableToAssociate)`.
+* A join with `Open` or `Wep` on a network of that type is not checked. `Open` does not send the password. The driver does not check the WEP key format.
+
+## Scan and ping
+
+* `scan` works as soon as `run` has reset the module: before the join, after a failed join, and after `disconnect`. A scan takes about 2 s and holds the adapter lock. The order of the access points changes from scan to scan.
+* `ping` waits for the join. A ping to a host that does not answer returns `Timeout` after about 1 s. The first ping to a host can time out once: ping again.
 
 ## TLS limits
 

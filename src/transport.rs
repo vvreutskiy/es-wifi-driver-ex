@@ -9,6 +9,8 @@ pub(crate) struct DriverState<B: Bus> {
     pub(crate) bus: B,
     pub(crate) socket_pool: SocketPool,
     pub(crate) joined: bool,
+    /// The module has been reset and answers commands, but it may not be on a network.
+    pub(crate) started: bool,
     pub(crate) generation: u32,
     /// The local UDP port of each slot, or 0: the remote port of a client (the module takes the
     /// local port from it) or the port of a bound socket. A second socket on a port fails.
@@ -21,6 +23,7 @@ impl<B: Bus> DriverState<B> {
             bus,
             socket_pool: SocketPool::new(),
             joined: false,
+            started: false,
             generation: 0,
             udp_ports: [0; 4],
         }
@@ -30,6 +33,7 @@ impl<B: Bus> DriverState<B> {
         info!("Starting eS-WiFi adapter!");
         // A reset drops the Wi-Fi connection and every listening socket.
         self.joined = false;
+        self.started = false;
         self.generation = self.generation.wrapping_add(1);
         self.udp_ports = [0; 4];
 
@@ -52,6 +56,7 @@ impl<B: Bus> DriverState<B> {
             info!("eS-WiFi adapter is ready");
         }
 
+        self.started = true;
         Ok(())
     }
 

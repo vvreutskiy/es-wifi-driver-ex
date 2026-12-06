@@ -86,11 +86,25 @@ where
         }
     }
 
-    pub(crate) async fn reset(&self, ssid: &str, psk: &str) -> Result<(), Error<B::Error>> {
+    pub(crate) async fn reset(
+        &self,
+        ssid: &str,
+        psk: &str,
+        security: Security,
+    ) -> Result<(), Error<B::Error>> {
+        self.adapter
+            .lock()
+            .await
+            .start()
+            .await
+            .map_err(Error::Bus)?;
+        // Two locks, not one: a scan that waits during `start` runs before the join.
         let mut adapter = self.adapter.lock().await;
-        adapter.start().await.map_err(Error::Bus)?;
         debug!("Joining Wi-Fi network...");
-        adapter.join_wep(ssid, psk).await.map_err(Error::Join)?;
+        adapter
+            .join(ssid, psk, security)
+            .await
+            .map_err(Error::Join)?;
         debug!("Wi-Fi network joined");
         adapter.joined = true;
         Ok(())
@@ -143,6 +157,51 @@ where
         }
     }
 
+    /// Scan for access points (command `F0`). Returns the 10 strongest, in no fixed order, and
+    /// an empty list when the module finds none. A scan takes about 2 s.
+    ///
+    /// Works at any time after `run` has reset the module: before the join, after a failed
+    /// join, and after [`EsWifi::disconnect`]. Waits while a join attempt runs (up to about
+    /// 10 s), and for ever when `run` is not called. Other sockets wait while a scan runs. A
+    /// reply of more than 2560 bytes (about 28 access points) is cut after its last complete
+    /// line: a strong access point in the cut part is missing. Returns `ReadError` when the
+    /// command fails or the reply has a bad format.
+    ///
+    /// Do not drop the future: the reply stays in the module and corrupts the next command.
+    pub async fn scan(&self) -> Result<heapless::Vec<AccessPoint, MAX_ACCESS_POINTS>, SocketError> {
+        loop {
+            {
+                let mut adapter = self.adapter.lock().await;
+                if adapter.started {
+                    return adapter.scan().await;
+                }
+            }
+            Timer::after(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Ping a host once (commands `T1` to `T3`, `T0`) and return the round-trip time. Waits
+    /// until `run` has joined the network, also after [`EsWifi::disconnect`], until
+    /// [`EsWifi::rejoin`].
+    ///
+    /// Returns `Timeout` when the host does not answer (after about 1 s). The first ping to a
+    /// host can time out when the module has no address of it yet: ping again. Returns
+    /// `ReadError` when a command fails or the reply has a bad format. Other sockets wait while
+    /// a ping runs.
+    ///
+    /// Do not drop the future: the reply stays in the module and corrupts the next command.
+    pub async fn ping(&self, host: core::net::Ipv4Addr) -> Result<Duration, SocketError> {
+        loop {
+            {
+                let mut adapter = self.adapter.lock().await;
+                if adapter.joined {
+                    return adapter.ping(host).await;
+                }
+            }
+            Timer::after(Duration::from_millis(100)).await;
+        }
+    }
+
     /// Leave the Wi-Fi network (command `CD`). Returns `CloseError` when the command fails.
     ///
     /// Listeners return `AcceptError` after this call, and `listen` waits until the network
@@ -159,12 +218,18 @@ where
         self.control.send(Control::Rejoin).await;
     }
 
-    /// Run driver stack
-    pub async fn run(&self, ssid: &str, psk: &str) -> Result<(), Error<B::Error>> {
-        self.reset(ssid, psk).await?;
+    /// Reset the module, join the network with `security`, and run the driver. Returns when a
+    /// join fails.
+    pub async fn run(
+        &self,
+        ssid: &str,
+        psk: &str,
+        security: Security,
+    ) -> Result<(), Error<B::Error>> {
+        self.reset(ssid, psk, security).await?;
         loop {
             match self.control.receive().await {
-                Control::Rejoin => self.reset(ssid, psk).await?,
+                Control::Rejoin => self.reset(ssid, psk, security).await?,
                 Control::StopServer => {
                     let mut adapter = self.adapter.lock().await;
                     self.stop_servers(&mut adapter).await;
@@ -189,15 +254,57 @@ where
                                 retries -= 1;
                             }
                         }
+                        // The module is in a bad state: a queued scan must wait for the reset.
+                        if retries == 0 {
+                            adapter.started = false;
+                        }
                     }
                     // Resetting adapter to get it out of the bad state.
                     if retries == 0 {
-                        self.reset(ssid, psk).await?;
+                        self.reset(ssid, psk, security).await?;
                     }
                 }
             }
         }
     }
+}
+
+/// The Wi-Fi security mode of the join (command `C3`, table 4.2 of the manual).
+///
+/// On a WPA2 AES network, `Wpa2` and `WpaWpa2` join; `Wpa`, `Wpa2Tkip`, `Wep` and `Open` do not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Security {
+    /// No security (`C3=0`). The password is not sent. Not checked on a network.
+    Open = 0,
+    /// WEP (`C3=1`). Not checked on a network. The driver does not check the key format.
+    Wep = 1,
+    /// WPA with TKIP (`C3=2`).
+    Wpa = 2,
+    /// WPA2 with AES (`C3=3`).
+    Wpa2 = 3,
+    /// WPA or WPA2 (`C3=4`). The driver sent only this before.
+    WpaWpa2 = 4,
+    /// WPA2 with TKIP (`C3=5`).
+    Wpa2Tkip = 5,
+}
+
+/// The maximum number of access points that [`EsWifi::scan`] returns.
+pub const MAX_ACCESS_POINTS: usize = 10;
+
+/// One access point in the reply of `F0`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessPoint {
+    /// SSID, up to 32 bytes. Empty for a hidden network.
+    pub ssid: heapless::String<32>,
+    /// BSSID (the MAC address of the access point).
+    pub bssid: [u8; 6],
+    /// Signal strength in dBm, for example -51.
+    pub rssi: i16,
+    /// Channel, 1 to 14.
+    pub channel: u8,
+    /// Security as the module writes it, for example `WPA2 AES`, `WPA2 Mixed` or `Open`.
+    pub security: heapless::String<24>,
 }
 
 /// The reply of the `I?` command. Each text field has a maximum of 32 bytes.

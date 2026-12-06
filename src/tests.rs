@@ -3,7 +3,7 @@
 use crate::bus::Bus;
 use crate::error::{JoinError, SocketError};
 use crate::transport::DriverState;
-use crate::{Control, EsWifi, EsWifiUdpBound, EsWifiUdpSocket};
+use crate::{AccessPoint, Control, EsWifi, EsWifiUdpBound, EsWifiUdpSocket, Security};
 use core::future::Future;
 use core::net::SocketAddr;
 use embassy_futures::block_on;
@@ -22,6 +22,8 @@ struct Mock {
     writes: Vec<Vec<Vec<u8>>>,
     replies: VecDeque<Vec<u8>>,
     resets: usize,
+    /// The reset yields once, like the real one that waits for the pins.
+    yield_in_reset: bool,
 }
 
 impl Bus for Mock {
@@ -29,6 +31,9 @@ impl Bus for Mock {
 
     async fn reset(&mut self) {
         self.resets += 1;
+        if self.yield_in_reset {
+            embassy_futures::yield_now().await;
+        }
     }
 
     async fn read_prompt(&mut self, prompt: &mut [u8]) -> Result<usize, ()> {
@@ -44,8 +49,10 @@ impl Bus for Mock {
 
     async fn read(&mut self, response: &mut [u8]) -> Result<usize, ()> {
         let reply = self.replies.pop_front().ok_or(())?;
-        response[..reply.len()].copy_from_slice(&reply);
-        Ok(reply.len())
+        // Like the real bus: the bytes that do not fit are dropped.
+        let len = reply.len().min(response.len());
+        response[..len].copy_from_slice(&reply[..len]);
+        Ok(len)
     }
 }
 
@@ -77,9 +84,21 @@ fn start_resets_the_module_and_turns_off_verbose_mode() {
 
     assert_eq!(driver.bus.resets, 1);
     assert!(!driver.joined);
+    assert!(driver.started);
     assert_eq!(driver.generation, 1);
     // An odd command is padded with a newline.
     assert_eq!(sent(&driver), ["MT=1\r\n"]);
+}
+
+#[test]
+fn start_failure_leaves_the_module_not_started() {
+    let mut driver = driver(&[]);
+    driver.started = true;
+
+    let result = block_on(driver.start());
+
+    assert!(result.is_err());
+    assert!(!driver.started);
 }
 
 #[test]
@@ -108,7 +127,7 @@ fn join_sends_the_credentials_and_returns_the_address() {
     let join = b"\r\n[JOIN   ] mynet,192.168.100.27,0,0\r\nOK\r\n> ";
     let mut driver = driver(&[OK, OK, OK, OK, join]);
 
-    let ip = block_on(driver.join_wep("mynet", "secret")).unwrap();
+    let ip = block_on(driver.join("mynet", "secret", Security::WpaWpa2)).unwrap();
 
     assert_eq!(ip.to_string(), "192.168.100.27");
     assert_eq!(
@@ -128,9 +147,70 @@ fn join_fails_when_the_module_cannot_associate() {
     let failed = b"\r\n[JOIN   ] Failed\r\nERROR\r\n> ";
     let mut driver = driver(&[OK, OK, OK, OK, failed]);
 
-    let result = block_on(driver.join_wep("mynet", "secret"));
+    let result = block_on(driver.join("mynet", "secret", Security::WpaWpa2));
 
     assert!(matches!(result, Err(JoinError::UnableToAssociate)));
+}
+
+const JOINED: &[u8] = b"\r\n[JOIN   ] mynet,192.168.100.27,0,0\r\nOK\r\n> ";
+
+#[test]
+fn join_sends_the_security_type() {
+    let types = [
+        (Security::Wep, "C3=1\r\n"),
+        (Security::Wpa, "C3=2\r\n"),
+        (Security::Wpa2, "C3=3\r\n"),
+        (Security::WpaWpa2, "C3=4\r\n"),
+        (Security::Wpa2Tkip, "C3=5\r\n"),
+    ];
+    for (security, command) in types {
+        let mut driver = driver(&[OK, OK, OK, OK, JOINED]);
+
+        block_on(driver.join("mynet", "secret", security)).unwrap();
+
+        assert_eq!(sent(&driver)[3], command);
+    }
+}
+
+#[test]
+fn join_open_does_not_send_the_password() {
+    let mut driver = driver(&[OK, OK, OK, JOINED]);
+
+    block_on(driver.join("mynet", "secret", Security::Open)).unwrap();
+
+    assert_eq!(
+        sent(&driver),
+        ["CB=2\r\n", "C1=mynet\r\n", "C3=0\r\n", "C0\r\n"]
+    );
+}
+
+#[test]
+fn join_fails_when_the_module_rejects_the_security_type() {
+    let mut driver = driver(&[OK, OK, OK, ERROR]);
+
+    let result = block_on(driver.join("mynet", "secret", Security::Wpa2));
+
+    assert!(matches!(result, Err(JoinError::Unknown)));
+    // The join command is not sent: the module would use its old security type.
+    assert_eq!(sent(&driver).len(), 4);
+}
+
+#[test]
+fn reset_joins_with_the_security_type() {
+    let wifi = EsWifi::new(Mock {
+        replies: [OK, OK, OK, OK, OK, JOINED]
+            .iter()
+            .map(|reply| reply.to_vec())
+            .collect(),
+        ..Mock::default()
+    });
+
+    block_on(wifi.reset("mynet", "secret", Security::Wpa2)).unwrap();
+
+    let adapter = block_on(wifi.adapter.lock());
+    assert!(adapter.joined);
+    assert!(adapter.started);
+    assert!(sent(&adapter).contains(&"C3=3\r\n".to_string()));
 }
 
 #[test]
@@ -1462,6 +1542,7 @@ fn tls_connect_stops_when_a_setting_fails() {
 fn tls_connect_resets_the_module_when_the_handshake_does_not_answer() {
     // After the settings the mock has no reply: the bus fails, as a wedged module does.
     let wifi = joined_wifi(&[OK, OK, OK, OK, OK, OK]);
+    block_on(wifi.adapter.lock()).started = true;
 
     let result = within(1000, wifi.tls_connect(TLS_PEER.parse().unwrap()));
 
@@ -1476,6 +1557,9 @@ fn tls_connect_resets_the_module_when_the_handshake_does_not_answer() {
     assert!(matches!(wifi.control.try_receive(), Ok(Control::Rejoin)));
     // New calls wait for the join, not for the wedged module.
     assert!(!block_on(wifi.adapter.lock()).joined);
+    // A scan waits too: it must not send `F0` to a wedged module.
+    assert!(!block_on(wifi.adapter.lock()).started);
+    assert!(within(300, wifi.scan()).is_none());
 }
 
 #[test]
@@ -1552,6 +1636,237 @@ fn set_tls_credentials_waits_for_the_join_and_sends_nothing_before() {
     let wifi = EsWifi::new(Mock::default());
 
     let result = within(300, wifi.set_tls_credentials(&pem(12), &pem(13), &pem(14)));
+
+    assert!(result.is_none());
+    assert!(block_on(wifi.adapter.lock()).bus.writes.is_empty());
+}
+
+// Captured from a B-L475E-IOT01A board (firmware C3.5.2.7), joined. The SSIDs and the BSSIDs
+// are replaced.
+const F0_REPLY: &[u8] = b"\x0D\x0A\
+#001,\"net-1\",02:00:00:00:00:01,-65,300.0,Infrastructure,WPA2 AES,2.4GHz,9\x0D\x0A\
+#002,\"\",02:00:00:00:00:02,-78,144.4,Infrastructure,Open,2.4GHz,6\x0D\x0A\
+#003,\"net 3\",02:00:00:00:00:03,-51,144.4,Infrastructure,WPA2 Mixed,2.4GHz,1\x0D\x0A\
+OK\x0D\x0A> ";
+const F0_EMPTY: &[u8] = b"\x0D\x0AOK\x0D\x0A> ";
+const T0_REPLY: &[u8] = b"\x0D\x0A192.168.100.102,15\x0D\x0AOK\x0D\x0A> ";
+const T0_DEAD: &[u8] = b"\x0D\x0A192.168.100.250,Timeout\x0D\x0AOK\x0D\x0A> ";
+
+const PING_HOST: core::net::Ipv4Addr = core::net::Ipv4Addr::new(192, 168, 100, 102);
+
+/// An adapter that is reset but not joined, with the given replies.
+fn started_wifi(replies: &[&[u8]]) -> EsWifi<Mock> {
+    let wifi = EsWifi::new(Mock::default());
+    block_on(wifi.adapter.lock()).started = true;
+    feed(&wifi, replies);
+    wifi
+}
+
+fn ssids(aps: &[AccessPoint]) -> Vec<&str> {
+    aps.iter().map(|ap| ap.ssid.as_str()).collect()
+}
+
+#[test]
+fn scan_sends_f0_and_returns_the_access_points() {
+    let mut driver = driver(&[F0_REPLY]);
+
+    let aps = block_on(driver.scan()).unwrap();
+
+    assert_eq!(ssids(&aps), ["net-1", "", "net 3"]);
+    assert_eq!(aps[0].bssid, [2, 0, 0, 0, 0, 1]);
+    assert_eq!(aps[0].rssi, -65);
+    assert_eq!(aps[0].channel, 9);
+    assert_eq!(aps[0].security, "WPA2 AES");
+    assert_eq!(sent(&driver), ["F0\x0D\x0A"]);
+}
+
+#[test]
+fn scan_returns_an_empty_list_when_there_is_no_access_point() {
+    let mut driver = driver(&[F0_EMPTY]);
+
+    assert!(block_on(driver.scan()).unwrap().is_empty());
+}
+
+#[test]
+fn scan_keeps_the_complete_lines_of_a_long_reply() {
+    // 40 lines of about 80 bytes do not fit in the buffer. The last line is the strongest.
+    let mut reply = b"\x0D\x0A".to_vec();
+    for i in 0..40 {
+        let rssi = if i == 39 { -30 } else { -90 + i };
+        let line = format!(
+            "#{i:03},\"net-{i}\",02:00:00:00:00:01,{rssi},300.0,Infrastructure,WPA2 AES,2.4GHz,9\x0D\x0A"
+        );
+        reply.extend(line.as_bytes());
+    }
+    reply.extend(b"OK\x0D\x0A> ");
+    let mut driver = driver(&[&reply]);
+
+    let aps = block_on(driver.scan()).unwrap();
+
+    assert_eq!(aps.len(), 10);
+    assert!(!ssids(&aps).contains(&"net-39"));
+}
+
+#[test]
+fn scan_fails_on_an_error_reply() {
+    let mut driver = driver(&[ERROR]);
+
+    assert!(matches!(
+        block_on(driver.scan()),
+        Err(SocketError::ReadError)
+    ));
+}
+
+#[test]
+fn scan_fails_on_a_bus_error() {
+    let wifi = started_wifi(&[]);
+
+    assert!(matches!(block_on(wifi.scan()), Err(SocketError::ReadError)));
+}
+
+#[test]
+fn scan_waits_for_the_module_start_and_sends_nothing_before() {
+    let wifi = EsWifi::new(Mock::default());
+
+    let result = within(300, wifi.scan());
+
+    assert!(result.is_none());
+    assert!(block_on(wifi.adapter.lock()).bus.writes.is_empty());
+}
+
+#[test]
+fn scan_works_before_the_join() {
+    let wifi = started_wifi(&[F0_REPLY]);
+
+    let aps = block_on(wifi.scan()).unwrap();
+
+    assert_eq!(aps.len(), 3);
+    assert_eq!(wifi_sent(&wifi), ["F0\x0D\x0A"]);
+}
+
+#[test]
+fn scan_works_after_a_failed_join() {
+    let failed = b"\r\n[JOIN   ] Failed\r\nERROR\r\n> ";
+    let wifi = EsWifi::new(Mock {
+        replies: [OK, OK, OK, OK, OK, failed]
+            .iter()
+            .map(|reply| reply.to_vec())
+            .collect(),
+        ..Mock::default()
+    });
+    assert!(block_on(wifi.reset("mynet", "secret", Security::Wpa2)).is_err());
+    feed(&wifi, &[F0_REPLY]);
+
+    let aps = block_on(wifi.scan()).unwrap();
+
+    assert_eq!(aps.len(), 3);
+    assert_eq!(wifi_sent(&wifi).last().unwrap(), "F0\x0D\x0A");
+}
+
+#[test]
+fn scan_runs_between_the_start_and_the_join() {
+    let wifi = EsWifi::new(Mock {
+        // MT=1, then the scan, then the join commands.
+        replies: [OK, F0_REPLY, OK, OK, OK, OK, JOINED]
+            .iter()
+            .map(|reply| reply.to_vec())
+            .collect(),
+        yield_in_reset: true,
+        ..Mock::default()
+    });
+
+    let (reset, scan) = block_on(embassy_futures::join::join(
+        wifi.reset("mynet", "secret", Security::Wpa2),
+        wifi.scan(),
+    ));
+
+    assert!(reset.is_ok());
+    assert_eq!(scan.unwrap().len(), 3);
+    let sent = wifi_sent(&wifi);
+    assert_eq!(sent[..3], ["MT=1\r\n", "F0\r\n", "CB=2\r\n"]);
+}
+
+#[test]
+fn ping_sends_the_target_and_returns_the_time() {
+    let mut driver = driver(&[OK, OK, OK, T0_REPLY]);
+
+    let time = block_on(driver.ping(PING_HOST)).unwrap();
+
+    assert_eq!(time, Duration::from_millis(15));
+    assert_eq!(
+        sent(&driver),
+        [
+            "T1=192.168.100.102\x0D\x0A",
+            "T2=0\x0D\x0A",
+            "T3=0\x0D\x0A",
+            "T0\x0D\x0A"
+        ]
+    );
+}
+
+#[test]
+fn ping_returns_timeout_for_a_dead_host() {
+    let mut driver = driver(&[OK, OK, OK, T0_DEAD]);
+
+    assert!(matches!(
+        block_on(driver.ping(PING_HOST)),
+        Err(SocketError::Timeout)
+    ));
+}
+
+#[test]
+fn ping_fails_when_the_module_is_not_connected() {
+    let not_connected = b"\r\n192.168.100.102,Not connected\r\nERROR\r\n> ";
+    let mut driver = driver(&[OK, OK, OK, not_connected]);
+
+    assert!(matches!(
+        block_on(driver.ping(PING_HOST)),
+        Err(SocketError::ReadError)
+    ));
+}
+
+#[test]
+fn ping_stops_when_a_setting_fails() {
+    for (replies, commands) in [
+        (&[ERROR][..], 1),
+        (&[OK, ERROR][..], 2),
+        (&[OK, OK, ERROR][..], 3),
+    ] {
+        let mut driver = driver(replies);
+
+        let result = block_on(driver.ping(PING_HOST));
+
+        assert!(matches!(result, Err(SocketError::ReadError)));
+        assert_eq!(sent(&driver).len(), commands);
+    }
+}
+
+#[test]
+fn ping_fails_on_a_bus_error() {
+    let wifi = joined_wifi(&[OK, OK, OK]);
+
+    assert!(matches!(
+        block_on(wifi.ping(PING_HOST)),
+        Err(SocketError::ReadError)
+    ));
+}
+
+#[test]
+fn ping_fits_the_longest_address() {
+    let wifi = joined_wifi(&[OK, OK, OK, T0_DEAD]);
+
+    let result = block_on(wifi.ping(core::net::Ipv4Addr::new(255, 255, 255, 255)));
+
+    assert!(matches!(result, Err(SocketError::Timeout)));
+    assert_eq!(wifi_sent(&wifi)[0], "T1=255.255.255.255\x0D\x0A");
+}
+
+#[test]
+fn ping_waits_for_the_join_and_sends_nothing_before() {
+    // Started, but not joined: a ping would get `Not connected`.
+    let wifi = started_wifi(&[]);
+
+    let result = within(300, wifi.ping(PING_HOST));
 
     assert!(result.is_none());
     assert!(block_on(wifi.adapter.lock()).bus.writes.is_empty());

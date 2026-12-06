@@ -124,7 +124,12 @@ async fn main(spawner: embassy_executor::Spawner) {
 async fn network_task(adapter: &'static WifiAdapter) {
     loop {
         // Set the values in the .env file. See .env.example.
-        if let Err(e) = adapter.run(env!("WIFI_SSID"), env!("WIFI_PSK")).await {
+        // Change the security type for another network.
+        let security = Security::WpaWpa2;
+        if let Err(e) = adapter
+            .run(env!("WIFI_SSID"), env!("WIFI_PSK"), security)
+            .await
+        {
             warn!("The driver stopped: {:?}", defmt::Debug2Format(&e));
         }
         Timer::after(Duration::from_secs(1)).await;

@@ -2,16 +2,19 @@ use crate::bus::Bus;
 use crate::error::{JoinError, SocketError};
 use crate::parser::{self, JoinResponse};
 use crate::transport::DriverState;
-use core::net::IpAddr;
+use crate::{AccessPoint, MAX_ACCESS_POINTS, Security};
+use core::net::{IpAddr, Ipv4Addr};
+use embassy_time::Duration;
 
 impl<B> DriverState<B>
 where
     B: Bus,
 {
-    pub(crate) async fn join_wep(
+    pub(crate) async fn join(
         &mut self,
         ssid: &str,
         password: &str,
+        security: Security,
     ) -> Result<IpAddr, JoinError> {
         let mut response = [0; 1024];
 
@@ -23,13 +26,16 @@ where
             JoinError::InvalidSsid,
         )
         .await?;
-        self.at(
-            command!(72, "C2={}", password),
-            &mut response,
-            JoinError::InvalidPassword,
-        )
-        .await?;
-        self.at(command!(8, "C3=4"), &mut response, JoinError::Unknown)
+        if security != Security::Open {
+            self.at(
+                command!(72, "C2={}", password),
+                &mut response,
+                JoinError::InvalidPassword,
+            )
+            .await?;
+        }
+        // A rejected value is an error: the module would join with its old security type.
+        self.at_ok(command!(8, "C3={}", security as u8), JoinError::Unknown)
             .await?;
         let response = self
             .at(command!(4, "C0"), &mut response, JoinError::Unknown)
@@ -77,6 +83,31 @@ where
         let mut response = [0u8; 256];
         let reply = self.at(command!(4, "Z?"), &mut response, err).await?;
         parser::z_settings(reply).ok_or(err)
+    }
+
+    pub(crate) async fn scan(
+        &mut self,
+    ) -> Result<heapless::Vec<AccessPoint, MAX_ACCESS_POINTS>, SocketError> {
+        let err = SocketError::ReadError;
+        // The module sends about 80 bytes for each access point. The bus drops the rest.
+        let mut response = [0u8; 2560];
+        let reply = self.at(command!(4, "F0"), &mut response, err).await?;
+        parser::f0_access_points(reply).ok_or(err)
+    }
+
+    pub(crate) async fn ping(&mut self, host: Ipv4Addr) -> Result<Duration, SocketError> {
+        let err = SocketError::ReadError;
+        self.at_ok(command!(20, "T1={}", host), err).await?;
+        // One ping, and no wait after it (the module waits 1 s by default).
+        self.at_ok(command!(8, "T2=0"), err).await?;
+        self.at_ok(command!(8, "T3=0"), err).await?;
+        let mut response = [0u8; 128];
+        let reply = self.at(command!(4, "T0"), &mut response, err).await?;
+        match parser::t0_ms(reply) {
+            Ok(Some(ms)) => Ok(Duration::from_millis(ms.into())),
+            Ok(None) => Err(SocketError::Timeout),
+            Err(()) => Err(err),
+        }
     }
 
     pub(crate) async fn disconnect(&mut self) -> Result<(), SocketError> {

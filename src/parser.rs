@@ -329,6 +329,92 @@ pub(crate) fn d0_addr(reply: &[u8]) -> Option<Ipv4Addr> {
     core::str::from_utf8(line).ok()?.parse().ok()
 }
 
+/// Parse the reply of `F0`: one line `#001,"ssid",BSSID,rssi,rate,type,security,band,channel`
+/// for each access point. A line that does not parse is skipped. Returns the 10 strongest.
+/// `None` for an error reply or a reply that is not text lines.
+///
+/// A reply without the OK prompt was cut by the read buffer: its last, cut line is dropped.
+/// A neighbour can name its network `ERROR`, so only the end of the reply is checked.
+pub(crate) fn f0_access_points(
+    reply: &[u8],
+) -> Option<heapless::Vec<crate::AccessPoint, { crate::MAX_ACCESS_POINTS }>> {
+    if reply.ends_with(b"ERROR\x0D\x0A> ") {
+        return None;
+    }
+    let rest = reply.strip_prefix(b"\x0D\x0A")?;
+    let mut aps = heapless::Vec::new();
+    // An empty scan is `OK` and the prompt. The second form is the one of `R0`.
+    if rest == b"OK\x0D\x0A> " || rest == b"\x0D\x0AOK\x0D\x0A> " {
+        return Some(aps);
+    }
+    let lines = match rest.strip_suffix(b"\x0D\x0AOK\x0D\x0A> ") {
+        Some(lines) => lines,
+        None => &rest[..rest.windows(2).rposition(|w| w == b"\x0D\x0A").unwrap_or(0)],
+    };
+    let mut any_line = false;
+    for line in lines.split(|b| *b == b'\x0A') {
+        any_line |= !line.is_empty();
+        // The last line has no CR: the end of the reply was cut off before it.
+        let line = line.strip_suffix(b"\x0D").unwrap_or(line);
+        let Some(ap) = f0_line(line) else {
+            continue;
+        };
+        // When the list is full, the new access point replaces the weakest one if it is stronger.
+        if let Err(ap) = aps.push(ap)
+            && let Some(weakest) = aps.iter_mut().min_by_key(|a| a.rssi)
+            && ap.rssi > weakest.rssi
+        {
+            *weakest = ap;
+        }
+    }
+    // Lines but no access point: a reply in another format, not an empty scan.
+    (!aps.is_empty() || !any_line).then_some(aps)
+}
+
+/// Parse one line of the `F0` reply. The SSID is quoted and can contain commas and quotes, so
+/// the fields are split from the end.
+fn f0_line(line: &[u8]) -> Option<crate::AccessPoint> {
+    let line = line.strip_prefix(b"#")?;
+    let (_index, line) = line.split_at(line.iter().position(|b| *b == b',')? + 1);
+    let mut fields = line.rsplitn(8, |b| *b == b',');
+    let channel = fields.next()?;
+    let (_band, security, _type) = (fields.next()?, fields.next()?, fields.next()?);
+    let (_rate, rssi, bssid, ssid) = (
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+    );
+    let ssid = ssid.strip_prefix(b"\"")?.strip_suffix(b"\"")?;
+    Some(crate::AccessPoint {
+        ssid: heapless::String::try_from(core::str::from_utf8(ssid).ok()?).ok()?,
+        bssid: z_mac(bssid)?,
+        rssi: z_number(rssi)?,
+        channel: z_number(channel)?,
+        security: heapless::String::try_from(core::str::from_utf8(security).ok()?).ok()?,
+    })
+}
+
+/// Parse the reply of `T0` for one ping: `\x0D\x0A<ip>,<ms>\x0D\x0AOK\x0D\x0A> `.
+/// `Ok(Some(ms))` is a reply, `Ok(None)` is `<ip>,Timeout`. Any other reply, such as
+/// `Not connected` with `ERROR`, is `Err`.
+pub(crate) fn t0_ms(reply: &[u8]) -> Result<Option<u32>, ()> {
+    let line = reply
+        .strip_prefix(b"\x0D\x0A")
+        .and_then(|r| r.strip_suffix(b"\x0D\x0AOK\x0D\x0A> "))
+        .ok_or(())?;
+    let comma = line.iter().rposition(|b| *b == b',').ok_or(())?;
+    let (host, value) = (&line[..comma], &line[comma + 1..]);
+    z_number::<Ipv4Addr>(host).ok_or(())?;
+    if value == b"Timeout" {
+        return Ok(None);
+    }
+    if !value.iter().all(u8::is_ascii_digit) {
+        return Err(());
+    }
+    z_number(value).map(Some).ok_or(())
+}
+
 fn i_field(i: &[u8]) -> IResult<&[u8], &[u8]> {
     let (i, field) = take_till1(|b| b == b',').parse(i)?;
     let (i, _) = char(',')(i)?;
@@ -710,5 +796,172 @@ mod tests {
         ];
         let result = super::parse_response(input);
         assert!(result.is_err());
+    }
+
+    // Captured from a B-L475E-IOT01A board (firmware C3.5.2.7), joined. The SSIDs and the
+    // BSSIDs are replaced.
+    const F0_REPLY: &[u8] = b"\x0D\x0A\
+#001,\"net-1\",02:00:00:00:00:01,-65,300.0,Infrastructure,WPA2 AES,2.4GHz,9\x0D\x0A\
+#002,\"net-2\",02:00:00:00:00:02,-95,300.0,Infrastructure,WPA2 AES,2.4GHz,9\x0D\x0A\
+#003,\"net 3\",02:00:00:00:00:03,-51,144.4,Infrastructure,WPA2 Mixed,2.4GHz,1\x0D\x0A\
+#004,\"\",02:00:00:00:00:04,-78,144.4,Infrastructure,Open,2.4GHz,6\x0D\x0A\
+#005,\"net-5\",02:00:00:00:00:05,-88,150.0,Infrastructure,WPA2 AES,2.4GHz,11\x0D\x0A\
+OK\x0D\x0A> ";
+
+    const F0_EMPTY: &[u8] = b"\x0D\x0AOK\x0D\x0A> ";
+
+    /// A good `F0` reply with the given lines, and the prompt.
+    fn f0_reply(lines: &[String]) -> Vec<u8> {
+        let mut reply = b"\x0D\x0A".to_vec();
+        for line in lines {
+            reply.extend(line.as_bytes());
+            reply.extend(b"\x0D\x0A");
+        }
+        reply.extend(b"OK\x0D\x0A> ");
+        reply
+    }
+
+    /// A line of `F0` with the given SSID, RSSI, and channel.
+    fn f0_line(ssid: &str, rssi: i16, channel: &str) -> String {
+        format!(
+            "#001,\"{ssid}\",02:00:00:00:00:01,{rssi},300.0,Infrastructure,WPA2 AES,2.4GHz,{channel}"
+        )
+    }
+
+    #[test]
+    fn test_f0_access_points() {
+        let aps = super::f0_access_points(F0_REPLY).unwrap();
+        assert_eq!(aps.len(), 5);
+        assert_eq!(aps[0].ssid, "net-1");
+        assert_eq!(aps[0].bssid, [2, 0, 0, 0, 0, 1]);
+        assert_eq!(aps[0].rssi, -65);
+        assert_eq!(aps[0].channel, 9);
+        assert_eq!(aps[0].security, "WPA2 AES");
+        assert_eq!(aps[2].ssid, "net 3");
+        assert_eq!(aps[2].security, "WPA2 Mixed");
+        // A hidden network has an empty SSID.
+        assert_eq!(aps[3].ssid, "");
+        assert_eq!(aps[3].security, "Open");
+        assert_eq!(aps[4].ssid, "net-5");
+        assert_eq!(aps[4].channel, 11);
+    }
+
+    #[test]
+    fn test_f0_no_access_points() {
+        assert!(super::f0_access_points(F0_EMPTY).unwrap().is_empty());
+        let second_form = b"\x0D\x0A\x0D\x0AOK\x0D\x0A> ";
+        assert!(super::f0_access_points(second_form).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_f0_ssid_with_comma_and_quote() {
+        let reply = f0_reply(&[f0_line("a,b\"c", -60, "3")]);
+        let aps = super::f0_access_points(&reply).unwrap();
+        assert_eq!(aps[0].ssid, "a,b\"c");
+        assert_eq!(aps[0].channel, 3);
+    }
+
+    #[test]
+    fn test_f0_ssid_named_error() {
+        let reply = f0_reply(&[f0_line("ERROR", -60, "3"), f0_line("TERROR-5G", -70, "4")]);
+        let aps = super::f0_access_points(&reply).unwrap();
+        assert_eq!(aps.len(), 2);
+        assert_eq!(aps[0].ssid, "ERROR");
+        assert_eq!(aps[1].ssid, "TERROR-5G");
+    }
+
+    #[test]
+    fn test_f0_skips_a_bad_line() {
+        let good = f0_line("good", -60, "3");
+        let reply = f0_reply(&[
+            f0_line("a", -60, "300"),
+            f0_line("a", -60, "x"),
+            f0_line("a", -60, "3").replace("-60", "abc"),
+            f0_line("a", -60, "3").replace("02:00:00:00:00:01", "02:00:00:00:00"),
+            f0_line(&"n".repeat(33), -60, "3"),
+            // Seven fields: the band is missing.
+            f0_line("a", -60, "3").replace(",2.4GHz", ""),
+            "no hash".to_string(),
+            good,
+        ]);
+        let aps = super::f0_access_points(&reply).unwrap();
+        assert_eq!(aps.len(), 1);
+        assert_eq!(aps[0].ssid, "good");
+    }
+
+    #[test]
+    fn test_f0_rejects_bad_replies() {
+        assert!(super::f0_access_points(b"\x0D\x0A-1\x0D\x0AERROR\x0D\x0A> ").is_none());
+        assert!(super::f0_access_points(&F0_REPLY[2..]).is_none());
+        assert!(super::f0_access_points(b"").is_none());
+        assert!(super::f0_access_points(b"\x0D\x0Agarbage\x0D\x0AOK\x0D\x0A> ").is_none());
+    }
+
+    #[test]
+    fn test_f0_cut_reply() {
+        // Nine lines, and a tenth that is cut in the channel: `1` of `11`. No prompt.
+        let lines: Vec<String> = (0..9).map(|_| f0_line("a", -60, "3")).collect();
+        let mut reply = f0_reply(&lines);
+        reply.truncate(reply.len() - b"OK\x0D\x0A> ".len());
+        reply.extend(f0_line("cut", -60, "1").as_bytes());
+        let aps = super::f0_access_points(&reply).unwrap();
+        assert_eq!(aps.len(), 9);
+        assert!(aps.iter().all(|ap| ap.ssid == "a"));
+    }
+
+    #[test]
+    fn test_f0_keeps_the_strongest_10() {
+        let lines: Vec<String> = (0..12)
+            .map(|i| f0_line(&format!("net-{i}"), -90 + i, "3"))
+            .collect();
+        let aps = super::f0_access_points(&f0_reply(&lines)).unwrap();
+        assert_eq!(aps.len(), 10);
+        // net-0 (-90) and net-1 (-89) are the weakest.
+        let mut rssi: Vec<i16> = aps.iter().map(|ap| ap.rssi).collect();
+        rssi.sort();
+        assert_eq!(rssi, (-88..=-79).collect::<Vec<i16>>());
+    }
+
+    #[test]
+    fn test_f0_keeps_a_strong_access_point_that_comes_last() {
+        let mut lines: Vec<String> = (0..10).map(|i| f0_line("weak", -90 + i, "3")).collect();
+        lines.push(f0_line("strong", -40, "3"));
+        let aps = super::f0_access_points(&f0_reply(&lines)).unwrap();
+        assert_eq!(aps.len(), 10);
+        assert!(aps.iter().any(|ap| ap.ssid == "strong"));
+        assert!(!aps.iter().any(|ap| ap.rssi == -90));
+    }
+
+    // Captured from the same board. The address is the one of the test network.
+    const T0_REPLY: &[u8] = b"\x0D\x0A192.168.100.102,15\x0D\x0AOK\x0D\x0A> ";
+    const T0_DEAD: &[u8] = b"\x0D\x0A192.168.100.250,Timeout\x0D\x0AOK\x0D\x0A> ";
+    const T0_NOT_CONNECTED: &[u8] = b"\x0D\x0A192.168.100.102,Not connected\x0D\x0AERROR\x0D\x0A> ";
+
+    #[test]
+    fn test_t0_ms() {
+        assert_eq!(super::t0_ms(T0_REPLY), Ok(Some(15)));
+        assert_eq!(
+            super::t0_ms(b"\x0D\x0A10.0.0.1,0\x0D\x0AOK\x0D\x0A> "),
+            Ok(Some(0))
+        );
+        assert_eq!(super::t0_ms(T0_DEAD), Ok(None));
+    }
+
+    #[test]
+    fn test_t0_rejects_bad_replies() {
+        let two = b"\x0D\x0A10.0.0.1,5\x0D\x0A10.0.0.1,6\x0D\x0AOK\x0D\x0A> ";
+        for reply in [
+            T0_NOT_CONNECTED,
+            &b"\x0D\x0A-1\x0D\x0AERROR\x0D\x0A> "[..],
+            two,
+            b"\x0D\x0A10.0.0.1,-5\x0D\x0AOK\x0D\x0A> ",
+            b"\x0D\x0A10.0.0.1,\x0D\x0AOK\x0D\x0A> ",
+            b"\x0D\x0A10.0.0.1,99999999999\x0D\x0AOK\x0D\x0A> ",
+            b"\x0D\x0Anot-an-ip,5\x0D\x0AOK\x0D\x0A> ",
+            b"\x0D\x0A\x0D\x0AOK\x0D\x0A> ",
+            b"",
+        ] {
+            assert_eq!(super::t0_ms(reply), Err(()), "{reply:?}");
+        }
     }
 }

@@ -4,6 +4,10 @@ use embedded_hal_async::{digital::Wait, spi::*};
 
 const NAK: u8 = 0x15;
 
+/// How many bytes `read` drops when a reply is longer than the buffer. A module that sends more
+/// is not a module that sends a long reply (about 100 scan lines): `read` returns `Timeout`.
+const MAX_DROPPED: usize = 8192;
+
 /// Access to the module hardware. [`Pins`] implements it for the SPI bus and the pins.
 ///
 /// A test can implement it with a mock module.
@@ -36,7 +40,7 @@ pub enum PinError<SPI, CS, READY> {
     Spi(SPI),
     /// Ready pin error
     Ready(READY),
-    /// The ready pin did not go high in time. The module may be dead: reset it.
+    /// The ready pin did not go high in time, or a reply had more than 8 KB that did not fit. The module may be dead: reset it.
     Timeout,
 }
 
@@ -181,7 +185,8 @@ where
         let _cs = CsGuard::new(&mut self.cs).map_err(PinError::Cs)?;
 
         let start = Instant::now();
-        while self.ready.is_high().map_err(PinError::Ready)? && response.len() - pos >= 2 {
+        let mut dropped = 0;
+        while self.ready.is_high().map_err(PinError::Ready)? {
             let mut xfer: [u8; 2] = [0x0A, 0x0A];
             Self::transfer(&mut self.spi, &mut xfer).await?;
 
@@ -198,18 +203,28 @@ where
                 block_for(Duration::from_micros(1));
             }
 
-            if !self.ready.is_high().map_err(PinError::Ready)? && xfer[0] == NAK {
-                if xfer[1] != NAK {
-                    response[pos] = xfer[1];
+            // Bytes past the end of the buffer are dropped: left in the module, they corrupt the
+            // next reply. A module that sends data without end is cut off at MAX_DROPPED.
+            let last = !self.ready.is_high().map_err(PinError::Ready)? && xfer[0] == NAK;
+            let bytes = if last {
+                &xfer[1..]
+            } else {
+                &[xfer[1], xfer[0]][..]
+            };
+            for &b in bytes {
+                if pos < response.len() {
+                    response[pos] = b;
                     pos += 1;
+                } else {
+                    dropped += 1;
                 }
+            }
+            if last {
                 break;
             }
-            response[pos] = xfer[1];
-            pos += 1;
-
-            response[pos] = xfer[0];
-            pos += 1;
+            if dropped > MAX_DROPPED {
+                return Err(PinError::Timeout);
+            }
         }
         Ok(pos)
     }
@@ -439,7 +454,8 @@ mod tests {
         let mut response = [0u8; 4];
 
         block_on(bus.write(&[&[b'C', b'S', 13]])).unwrap();
-        block_on(bus.read(&mut response)).unwrap();
+        // The mock module sends data without end, so the read ends with an error.
+        let _ = block_on(bus.read(&mut response));
 
         // Without the wait for low, the read would start before the module has taken the
         // command: the reply then comes in the reads of the next commands.
@@ -457,6 +473,40 @@ mod tests {
         let len = block_on(bus.read(&mut response)).unwrap();
 
         assert_eq!(response[..len], OK_REPLY);
+    }
+
+    #[test]
+    fn read_drops_the_bytes_that_do_not_fit() {
+        let mut long = vec![b'a'; 40];
+        long.extend(OK_REPLY);
+        let mut bus = module(words(&long));
+        let mut response = [0u8; 16];
+
+        let len = block_on(bus.read(&mut response)).unwrap();
+
+        assert_eq!(response[..len], [b'a'; 16]);
+        // The module has sent all of its reply: the next read starts clean.
+        assert!(bus.spi.incoming.as_ref().unwrap().borrow().is_empty());
+    }
+
+    #[test]
+    fn read_fills_an_odd_buffer() {
+        let mut bus = module(words(&[b'a'; 16]));
+        let mut response = [0u8; 15];
+
+        let len = block_on(bus.read(&mut response)).unwrap();
+
+        assert_eq!(response[..len], [b'a'; 15]);
+    }
+
+    #[test]
+    fn read_fails_when_the_module_sends_data_without_end() {
+        let mut bus = Pins::new(Spi::default(), Out, Out, Out, Ready(true));
+        let mut response = [0u8; 8];
+
+        let result = block_on(bus.read(&mut response));
+
+        assert!(matches!(result, Err(PinError::Timeout)));
     }
 
     #[test]

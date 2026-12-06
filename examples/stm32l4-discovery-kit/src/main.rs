@@ -12,7 +12,7 @@ use embassy_stm32::{
 };
 use defmt::{info, warn};
 use embassy_time::{Duration, Timer, with_timeout};
-use core::net::SocketAddr;
+use core::net::{IpAddr, SocketAddr};
 use embedded_io_async::{Read, Write};
 use embedded_nal_async::{AddrType, ConnectedUdp, Dns, TcpConnect, UdpStack, UnconnectedUdp};
 use es_wifi_driver::*;
@@ -83,6 +83,23 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     spawner.spawn(network_task(network).unwrap());
 
+    // Scan for access points (command F0). This works before the join.
+    match network.scan().await {
+        Ok(aps) => {
+            info!("Scan: {} access points", aps.len());
+            for ap in &aps {
+                info!(
+                    "  {} {} dBm, channel {}, {}",
+                    ap.ssid.as_str(),
+                    ap.rssi,
+                    ap.channel,
+                    ap.security.as_str()
+                );
+            }
+        }
+        Err(e) => warn!("Scan failed: {:?}", e),
+    }
+
     match network.app_info().await {
         Ok(info) => info!(
             "Module: {} {} (api {}, stack {}, rtos {}) {} Hz, {}",
@@ -120,6 +137,14 @@ async fn main(spawner: embassy_executor::Spawner) {
         env!("TARGET_HOST").parse().unwrap(),
         env!("TARGET_PORT").parse().unwrap(),
     );
+
+    // Ping the echo host once (commands T1 to T3, T0).
+    if let IpAddr::V4(ip) = target.ip() {
+        match network.ping(ip).await {
+            Ok(t) => info!("Ping {}: {} ms", defmt::Debug2Format(&ip), t.as_millis()),
+            Err(e) => warn!("Ping failed: {:?}", e),
+        }
+    }
 
     if let Some(port) = UDP_PORT.filter(|p| !p.is_empty()) {
         let target = SocketAddr::new(target.ip(), port.parse().unwrap());
@@ -243,7 +268,21 @@ async fn udp_serve(network: &'static WifiAdapter) -> Result<(), SocketError> {
 async fn network_task(adapter: &'static WifiAdapter) {
     loop {
         // Set the values in the .env file. See .env.example.
-        if let Err(e) = adapter.run(env!("WIFI_SSID"), env!("WIFI_PSK")).await {
+        // The C3 number from WIFI_SECURITY; without it, WPA or WPA2.
+        let security = match option_env!("WIFI_SECURITY") {
+            None | Some("") => Security::WpaWpa2,
+            Some("0") => Security::Open,
+            Some("1") => Security::Wep,
+            Some("2") => Security::Wpa,
+            Some("3") => Security::Wpa2,
+            Some("4") => Security::WpaWpa2,
+            Some("5") => Security::Wpa2Tkip,
+            Some(_) => panic!("WIFI_SECURITY must be 0 to 5"),
+        };
+        if let Err(e) = adapter
+            .run(env!("WIFI_SSID"), env!("WIFI_PSK"), security)
+            .await
+        {
             warn!("The driver stopped: {:?}", defmt::Debug2Format(&e));
         }
         Timer::after(Duration::from_secs(1)).await;

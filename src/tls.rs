@@ -188,6 +188,7 @@ where
                 adapter.socket_pool.close(handle);
                 // New calls wait for `run` to join again, not 60 s on a wedged module.
                 adapter.joined = false;
+                adapter.started = false;
                 drop(adapter);
                 self.control.send(Control::Rejoin).await;
                 return Err(SocketError::Timeout);

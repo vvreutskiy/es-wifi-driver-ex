@@ -7,12 +7,10 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 
 1. Network info and MAC: `C?`, `Z5`.
 2. Static IP and DNS: `C4`, `C6`–`C9`.
-3. Scan and all security types: `F0`, `C3=0..4`. Today only `C3=4` is sent.
-4. Send timeout: `S2=ms` before `S3`.
+3. Send timeout: `S2=ms` before `S3`.
 
 Lower value:
 - TLS: insecure mode (`P9=0`); real client certificates for mutual TLS (works on the board with the dummy RSA pair).
-- Ping: `T0`–`T3`.
 - Access point mode: `A0`–`A2`.
 - Multi-client server: `P7`.
 - MQTT: `PM`.
@@ -50,17 +48,21 @@ Lower value:
 - Not checked: the `D0` time when no DNS server answers, and a 64-character host name.
 - `CS`, `CR` and `CD` work on the board (checked 2026-12-05): connected gives `true` and an RSSI of -62 dB, `CD` gives `Ok`, then `false` and `None`, and `rejoin` joins again.
 - Not checked: `system_settings` (`Z?`) on the board while joined. Log it in the client example and compare it with the capture (the capture was made when the module was not joined).
+- Scan and ping, checked on the board (2026-12-06): `F0` before the join and after a failed join, 10 to 23 access points in a reply of up to 1877 bytes, an empty scan, `T0` to a live host, to a dead address (`Timeout` after about 1 s) and before the join (`ERROR`), and `C3` 0 to 5 on a WPA2 AES network.
+- Not checked: a join with WEP and with an open network (`Security::Wep`, `Security::Open`). A phone hotspot set to open could test it.
+- Not checked: a scan with a non-ASCII SSID (a name that is not UTF-8 is skipped), a scan while a TCP connection is open, a ping while a socket is open, and the `F1`, `F2` and `F4` filters.
+- Not checked: the first ping to a live host timed out twice in 1 of 6 board runs (the request left the module about 0.95 s late; maybe the ARP lookup). The next pings worked. `ping` says so in its doc.
 - Not checked: the raw reply bytes, what `CD` does to open client sockets, and whether the module joins again by itself after `CD` (the `CC` auto-connect mode).
 
 ## Improvements
 
 From the review of the Zephyr `eswifi` driver and ST `es_wifi.c` (2026-12-05), ranked:
 
-- Flush on overflow. When the read buffer is full, `Pins::read` stops and leaves bytes in the module. They corrupt the next reply. Zephyr reads and discards them while READY is high. Also reset the module when it sends data without end (ST `es_wifi_io.c`).
+- Reset the module when it sends data without end (ST `es_wifi_io.c`). Today `Pins::read` drops the bytes that do not fit and returns `Timeout` after 8 KB of dropped bytes. The module is not reset.
 - Check the link on a timer in `run`: call `link_up` every 30 s and `rejoin` when it returns false. Zephyr does this, but it stops polling after the first disconnect: do not copy that.
 - Check the reply structure for read data. `command_ok` fails when the word `ERROR` is anywhere in the reply, so a data reply that contains it can fail by mistake.
 - End of stream on read. After a module error on `R0` (reply `-1`), close the socket and return `Ok(0)`. This also fixes the "read on a closed client" issue.
-- Reject a carriage return character in the SSID and the password in `join_wep`. It would inject a command. Zephyr has the same gap.
+- Reject a carriage return character in the SSID and the password in `join`. It would inject a command. Zephyr has the same gap.
 
 - Put TLS, UDP, scan, and ping behind Cargo features to save flash.
 - Make `Bus::reset` return an error instead of a panic when a reset or wakeup pin fails.

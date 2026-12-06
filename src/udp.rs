@@ -143,7 +143,7 @@ where
         server: bool,
     ) -> Result<Option<(usize, Option<SocketAddr>)>, SocketError> {
         let err = SocketError::ReadError;
-        // The reply is 2 + data + 8 bytes. The bus read stops when less than 2 bytes are free.
+        // The reply is 2 + data + 8 bytes. The bus read drops the bytes that do not fit.
         let mut response = [0u8; MAX_DATAGRAM + 16];
         self.at_ok(command!(8, "P0={}", handle), err).await?;
         self.at_ok(command!(16, "R1={}", MAX_DATAGRAM), err).await?;
