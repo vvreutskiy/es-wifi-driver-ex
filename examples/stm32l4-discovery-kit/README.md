@@ -12,9 +12,28 @@ NOTE: There are multiple variants of this kit, so the example might need modific
 * [probe-rs](https://probe.rs/) to flash the board: `cargo install probe-rs-tools`.
 * An echo server that the board can reach, for example `ncat -l -k -p 8088 --exec /bin/cat`.
 * For the optional UDP check (`UDP_PORT` in `.env`): a UDP echo server on `TARGET_HOST`, for example `socat UDP4-RECVFROM:8089,fork EXEC:cat` (the board was tested against a small python3 asyncio echo on a Orange Pi 5). The board also listens on UDP port 8091 and sends back each datagram that it gets: send one to the board.
-* For the optional TLS check (`TLS_HOST` and `TLS_PORT` in `.env`): the socat line on `TLS_HOST` (a TLS echo server with an ECDSA P-256 certificate of the CA in `tls/ca.pem`; see "TLS limits" in the driver README):
-  `socat OPENSSL-LISTEN:8461,reuseaddr,fork,cert=s1.pem,key=s1.key,verify=0,cipher=ALL:@SECLEVEL=0 EXEC:cat`.
-  The files in `tls/` are dummy keys for this example only. The module needs a client certificate and key to verify the server (`P9=2`); the server does not have to check them. The module keeps them in its flash (certificate set 3): set `TLS_WRITE_CERTS=1` for one run to write `tls/*`, then remove it.
+* For the optional TLS check (`TLS_HOST` and `TLS_PORT` in `.env`, both commented out in `.env.example`): a TLS echo server on `TLS_HOST`, **started before the board runs** (a closed port hangs the module for 10 s, and the driver then resets it). The server needs an ECDSA P-256 leaf certificate (a single one, no chain: the module hangs when the server handshake is about 1 KB or more) that is signed by the CA in `tls/ca.pem`; see "TLS limits" in the driver README. This python3 script is an echo server (checked from the same host with `openssl s_client -connect 127.0.0.1:8461 -CAfile ca.pem`; run it as `python3 tls_echo.py server.pem server.key 8461`):
+  ```python
+  import socketserver, ssl, sys
+
+  ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+  ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+  ctx.set_ciphers("ALL:@SECLEVEL=0")
+  ctx.load_cert_chain(sys.argv[1], sys.argv[2])
+
+
+  class Echo(socketserver.BaseRequestHandler):
+      def handle(self):
+          with ctx.wrap_socket(self.request, server_side=True) as s:
+              while data := s.recv(1024):
+                  s.sendall(data)
+
+
+  socketserver.ThreadingTCPServer.allow_reuse_address = True
+  socketserver.ThreadingTCPServer(("", int(sys.argv[3])), Echo).serve_forever()
+  ```
+  The board gives up on the echo after 10 s, so a server that does not echo (for example `openssl s_server`) does not hang the example.
+  The files in `tls/` are dummies for this example only, and `tls/client.key` is a public key that only satisfies the module. The dummy certificates expire on 2027-01-05; whether the module checks the dates is NOT tested. The module needs a client certificate and key to verify the server (`P9=2`); the server does not have to check them. The module keeps them in its flash (certificate set 3): set `TLS_WRITE_CERTS=1` for one run to write `tls/*`, then remove it.
 
 ## Configuring
 

@@ -11,7 +11,7 @@ use embassy_stm32::{
     time::Hertz,
 };
 use defmt::{info, warn};
-use embassy_time::{Duration, Timer};
+use embassy_time::{Duration, Timer, with_timeout};
 use core::net::SocketAddr;
 use embedded_io_async::{Read, Write};
 use embedded_nal_async::{AddrType, ConnectedUdp, Dns, TcpConnect, UdpStack, UnconnectedUdp};
@@ -105,9 +105,14 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     // Check the TLS client once. A failure is not fatal.
     if let Some(host) = TLS_HOST.filter(|h| !h.is_empty()) {
-        let tls_target = SocketAddr::new(host.parse().unwrap(), TLS_PORT.unwrap().parse().unwrap());
-        if let Err(e) = tls_echo(network, tls_target).await {
-            warn!("TLS check failed: {:?}", e);
+        // A closed port hangs the module for 10 s: skip the check when the port is wrong.
+        match (host.parse(), TLS_PORT.and_then(|p| p.parse().ok())) {
+            (Ok(ip), Some(port)) => {
+                if let Err(e) = tls_echo(network, SocketAddr::new(ip, port)).await {
+                    warn!("TLS check failed: {:?}", e);
+                }
+            }
+            _ => warn!("TLS check skipped: TLS_HOST and TLS_PORT must be an IPv4 address and a port"),
         }
     }
 
@@ -166,9 +171,14 @@ async fn tls_echo(network: &WifiAdapter, target: SocketAddr) -> Result<(), Socke
         info!("TLS credentials written to certificate set 3");
     }
     let mut connection = network.tls_connect(target).await?;
-    match echo(&mut connection).await? {
-        Some(received) => info!("TLS echo received: {} bytes", received),
-        None => warn!("The TLS echo differs from the message"),
+    // The read waits for ever when the server does not echo. Give up after 10 s. Dropping the
+    // read can leave a reply in the module, which can corrupt the next command: use this for a
+    // check only, and fix the server when it happens.
+    match with_timeout(Duration::from_secs(10), echo(&mut connection)).await {
+        Ok(Ok(Some(received))) => info!("TLS echo received: {} bytes", received),
+        Ok(Ok(None)) => warn!("The TLS echo differs from the message"),
+        Ok(Err(e)) => return Err(e),
+        Err(_) => warn!("No TLS echo within 10 s: is the server an echo server?"),
     }
     Ok(())
 }
