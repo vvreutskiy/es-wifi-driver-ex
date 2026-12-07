@@ -3,7 +3,6 @@
 ## Issues
 
 ### Other issues
-- The join reply parser (`take_until(",")` in src/parser.rs) fails on an SSID with a comma. This is a guess: not checked.
 - The `C2` command string (the password) in `join` and the `A2` command string (the AP key) in `start_ap` are on the stack and are not cleared.
 - A panic ends in a HardFault in `__aeabi_memclr8` after the panic message. Not investigated.
 - The Wi-Fi join often failed 2 or 3 times before it worked. A failed join takes about 20 s with `CB=2` (board: 6 to 10 s per try). The read path fixes of 2026-12-06 (stuffing, ready pin wait) may have removed this: the last 4 board runs joined at the first try. Counted with commit 49ed487 (2026-12-06): 3 failures in 12 starts, in 2 of the starts, always `Join(UnableToAssociate)`, 8 to 17 s each; the joins took 3.5 to 17.6 s. So the stuffing fix did not remove it. No count on the old commit. With commit 40c8fab (2026-12-07): the first join after a reset failed in 5 of 11 joins (12 to 17 s, then the next try worked). The cause can be the access point.
@@ -66,22 +65,33 @@
 - Write timeout and UTC time, checked on the board with commit e314ef4 (2026-12-06): `utc_time` between two PC clock readings; a 1 s write timeout gives `Timeout` after 1189 ms and the default after 10139 ms, then other sockets work; connect retries come 10.09 s apart (`PY=10000` before `P6=1`); `D0` and an empty TCP `R0` work with `PY=100` and `PY=1`; UDP echo after a TCP write with `PY=100`; an accepted socket with a 2 s timeout; after `rejoin` the driver sends `PY` again (a 2 s stall took 2184 ms).
 - TCP keep-alive for client sockets, not checked: the driver sends `PK=1,3000` only for the server (src/server.rs). A peer that goes away without FIN or RST (for example, a pulled cable) makes a write stall for the full `PY` time. Check on the board if `PK` on a client socket makes that write fail sooner, and if `PK` is per slot or global. The `PK` range in the manual is not verified.
 - `S3` after a peer close (FIN or RST) answers `-1` + `ERROR` in about 16 ms, so `write` returns `Timeout` for a closed connection too. `R0` after a FIN gives `ReadError`; after an RST it returns no data and the read loop polls every 25 ms.
-- Not checked: the reply of `S3` after a module reset, a DNS lookup that takes longer than a short `PY`, the effect of `PY` on the TLS handshake (the driver sends 10 s before it, as before), a stalled TLS write, and `GT` when joined without internet access.
+- Not checked: the reply of `S3` after a module reset, a DNS lookup that takes longer than a short `PY`, the effect of `PY` on the TLS handshake (the driver sends 10 s before it, as before), and a stalled TLS write.
 - Scan and ping, checked on the board (2026-12-06): `F0` before the join and after a failed join, 10 to 23 access points in a reply of up to 1877 bytes, an empty scan, `T0` to a live host, to a dead address (`Timeout` after about 1 s) and before the join (`ERROR`), and `C3` 0 to 5 on a WPA2 AES network.
 - Driver scan and ping, checked on the board with commit 4e4a519 (2026-12-06): `scan` before the join (10 access points in about 2.4 s), after a wrong-PSK join failure, after `disconnect`, and while a TCP socket is open; `ping` to a live host (2 ms, one echo request in tcpdump) and to two dead addresses (`Timeout` after 1.03 s, then the module works); `Security` 3 and 4 join, 0, 1, 2 and 5 give `Join(UnableToAssociate)`.
-- Not checked: a join with WEP and with an open network (`Security::Wep`, `Security::Open`). A phone hotspot set to open could test it.
+- Not checked: a join with WEP. `Security::Open` joined an open hostapd access point in 1.1 s (2026-12-07).
 - Bus drain, checked on the board (2026-12-06): with a temporary 256-byte scan buffer, `scan` returned the 2 or 3 access points of the complete lines, and the next commands (join, DNS, ping, TCP, UDP and TLS echo) got clean replies. The 8 KB cap is not checked on the board.
 - Not checked: a scan with a non-ASCII SSID (a name that is not UTF-8 is skipped), a ping while a socket is open, and the `F1`, `F2` and `F4` filters.
 - Not checked: the first ping to a live host timed out twice in 1 of 6 board runs (the request left the module about 0.95 s late; maybe the ARP lookup). The next pings worked. `ping` says so in its doc.
-- `CC` auto-connect, checked on the board (2026-12-07): `CC=2` and `CC=3` do not join again after `CD` (45 s), a reset clears `CC`, and a join after `CC=2` works with no double join. Not checked: `CC` on a real loss of the access point (the link check can race the module join), and the raw reply bytes after `CD`. A TCP socket survives `CD` and a manual `C0` with the same IP address.
+- `CC` auto-connect, checked on the board (2026-12-07): `CC=2` and `CC=3` do not join again after `CD` (45 s), a reset clears `CC`, and a join after `CC=2` works with no double join. Not checked: the raw reply bytes after `CD`. A TCP socket survives `CD` and a manual `C0` with the same IP address.
 - TLS insecure, link check, join retries and auto-connect, checked on the board with commit 40c8fab (2026-12-07, release build, `CD` sent by a wrapper bus as the link loss):
   - `tls_connect_insecure` sends `P9=0` and no `PF`: it connects to the good server (346 ms) and to a self-signed server (376 ms), and the echo works. After it, `tls_connect` to the self-signed server gives `ConnectError` in 316 ms, and to the good server it works.
   - Link check at 5 s, 5 rounds: the driver saw `CS` 0 after 2.1 to 4.4 s and was joined again after 5.9 to 7.8 s (25.8 and 36.8 s when the first join failed and the next check joined). A TCP echo works after each rejoin. The drop of the old socket sends no `P6=0` and no extra reset.
   - After `disconnect()`, no command in 3 checks; `rejoin()` joins in 5.2 s.
   - `set_join_retries` 1, 5, 0, 255 send `CB=1`, `CB=5`, `CB=1`, `CB=10`. A wrong SSID: `run` returns `Join(UnableToAssociate)` after 14.4 s (1 try) and 42.5 s (5 tries).
   - `set_auto_connect(true)` sends `CC=2` after `CB` at each join; `C?` shows 2.
-  - Not checked: the access point away for several checks (needs a real access point loss). TCP, DNS and MQTT work after a rejoin.
+  - TCP, DNS and MQTT work after a rejoin.
 - Link check: a `CS` that fails on the bus (60 s ready timeout, adapter lock held) repeats at each check and never resets the module.
+- Real access point loss, checked on the board with hostapd on opi5 (one key type, WPA2 CCMP; 2026-12-07, link check 10 s):
+  - `C3=4` and `C3=3` join. An NM hotspot does not work: NM always sets two key types, and the module ends the 4-way handshake (deauth reason 17).
+  - The check saw `CS=0` 1.2 to 9.9 s after the loss. The driver joined again 10.5 s later (8.8 s after the access point came back).
+  - Access point away 80 s: failed joins of 21.1 s each (`CB=2`), `run` did not return, and the join worked 3.0 s after the access point came back. TCP, UDP and DNS work after each rejoin.
+  - `connect` during the loss gives `ConnectError` after exactly 60 s, because the time includes the wait for the join.
+  - `CC=2` on a real loss (hostapd stopped for 3, 12 and 30 s): the module did not join again by itself (`CS` stayed 0). Old sockets end (TCP write `Timeout`, UDP `SocketClosed`).
+  - `disconnect()` during a failed join waits for it (9.2 s). Then no join in 45 s with the access point back, and `rejoin()` joins in 3.4 s. An app that calls `disconnect()` when `link_up` is false got no join (3 of 3).
+  - `utc_time` without internet gives `None` after about 9 s.
+  - A TCP peer gone without FIN: `write` gives `Ok` at once, then `Ok` after the 5 s write timeout. `read` gives nothing for 60 s and no error. After the network is back, the old socket echoes within 7 s.
+  - 2 of about 125 DNS lookups gave `DnsError` after 9.95 s. The next lookup worked. Cause not known.
+  - An SSID with a comma (`es,ht`) joined, but the join parser failed: `run` reset and joined again in a loop. Fixed: the parser takes the IP from the end of the line. Board: 3 joins of `es,ht`, no reset loop, TCP echo works (the raw reply was not captured).
 - Link check: after `CS` says 0, the user can call `disconnect()` before `reset` takes the lock: the driver then joins.
 
 ## Improvements

@@ -149,6 +149,16 @@ fn join_sends_dhcp_before_the_join() {
 }
 
 #[test]
+fn join_takes_an_ssid_with_a_comma() {
+    let join = b"\r\n[JOIN   ] es,ht,10.43.0.118,0,0\r\nOK\r\n> ";
+    let mut driver = driver(&[OK, OK, OK, OK, OK, join]);
+
+    let ip = block_on(driver.join("es,ht", "secret", Security::WpaWpa2, IpConfig::Dhcp)).unwrap();
+
+    assert_eq!(ip.to_string(), "10.43.0.118");
+}
+
+#[test]
 fn join_fails_when_the_module_cannot_associate() {
     let failed = b"\r\n[JOIN   ] Failed\r\nERROR\r\n> ";
     let mut driver = driver(&[OK, OK, OK, OK, OK, failed]);

@@ -106,8 +106,8 @@ where
     ///
     /// The module values are: 0 off, 1 join at power-up and reset (needs `Z1`, so nothing in RAM
     /// to join with), 2 reconnect, 3 both. The driver uses 2. Checked on the board: the module
-    /// does not join again after `CD`, and a reset clears `CC`. A real loss of the access point
-    /// is not checked. When the module joins again before the next link check, `CS` says
+    /// does not join again after `CD`, and a reset clears `CC`. On a real loss of the access
+    /// point (hostapd), the module did not join again by itself (3 of 3). When the module joins again before the next link check, `CS` says
     /// connected and the driver does nothing: the old sockets then work when the IP address is
     /// the same and fail when it is not, so drop them on errors. When the link check sees the
     /// link down first, the driver resets the module and joins, and all sockets end.
@@ -218,8 +218,9 @@ where
     /// Return the UTC time in seconds since 1970-01-01 (command `GT`), at the time of the call
     /// (pair it with an `Instant` if you keep it), or `None` while the module has no time from
     /// the internet (the module then sends its uptime in seconds). On the test network the time
-    /// was there at the first call after the join. Waits until `run` has joined the network,
-    /// also after [`EsWifi::disconnect`], until [`EsWifi::rejoin`]. Takes up to about 0.1 s. Returns `ReadError` when
+    /// was there at the first call after the join. Without internet it returns `None` after about
+    /// 9 s. Waits until `run` has joined the network,
+    /// also after [`EsWifi::disconnect`], until [`EsWifi::rejoin`]. Takes about 0.1 s with internet. Returns `ReadError` when
     /// the command fails or the reply has a bad format.
     ///
     /// Do not call it before [`EsWifi::mqtt_connect`]: after it, the MQTT connect hung in almost
@@ -542,7 +543,7 @@ where
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Security {
-    /// No security (`C3=0`). The password is not sent. Not checked on a network.
+    /// No security (`C3=0`). The password is not sent. Checked on an open hostapd access point.
     Open = 0,
     /// WEP (`C3=1`). Not checked on a network. The driver does not check the key format.
     Wep = 1,

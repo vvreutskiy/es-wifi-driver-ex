@@ -37,25 +37,16 @@ pub(crate) enum JoinResponse {
     JoinError,
 }
 
-fn ip_addr(i: &[u8]) -> IResult<&[u8], Ipv4Addr> {
-    let (i, a) = parse_u8(i)?;
-    let (i, _) = char('.')(i)?;
-    let (i, b) = parse_u8(i)?;
-    let (i, _) = char('.')(i)?;
-    let (i, c) = parse_u8(i)?;
-    let (i, _) = char('.')(i)?;
-    let (i, d) = parse_u8(i)?;
-    Ok((i, Ipv4Addr::new(a, b, c, d)))
-}
-
 // [JOIN   ] drogue,192.168.1.174,0,0
 fn join(i: &[u8]) -> IResult<&[u8], JoinResponse> {
     let (i, _) = tag(&b"[JOIN   ] "[..]).parse(i)?;
-    let (i, _ssid) = take_until(&b","[..]).parse(i)?;
-    let (i, _) = char(',')(i)?;
-    let (i, ip) = ip_addr(i)?;
-    let (i, _) = char(',')(i)?;
-    let (i, _) = tag(&b"0,0"[..]).parse(i)?;
+    let (i, line) = take_until(&b"\r\n"[..]).parse(i)?;
+    // The SSID can contain a comma: take the IP from the end of the line.
+    let ip = line
+        .strip_suffix(b",0,0")
+        .and_then(|l| l.rsplit(|&b| b == b',').next())
+        .and_then(|field| core::str::from_utf8(field).ok()?.parse::<Ipv4Addr>().ok())
+        .ok_or(nom::Err::Error(nom::error::Error::new(i, ErrorKind::Verify)))?;
     let (i, _) = crlf_tag(i)?;
     let (i, _) = ok(i)?;
     Ok((i, JoinResponse::Ok(IpAddr::V4(ip))))
@@ -197,11 +188,6 @@ pub fn parse_response(input: &[u8]) -> IResult<&[u8], ReadResponse<'_>> {
     }
 }
 
-pub fn parse_u8(input: &[u8]) -> IResult<&[u8], u8> {
-    let (input, digits) = digit1(input)?;
-    Ok((input, atoi_u8(digits).unwrap()))
-}
-
 pub fn parse_usize(input: &[u8]) -> IResult<&[u8], usize> {
     let (input, digits) = digit1(input)?;
     let num = atoi_usize(digits).unwrap();
@@ -222,20 +208,6 @@ pub(crate) fn ascii_to_digit(character: u8) -> Option<u8> {
         b'9' => Some(9),
         _ => None,
     }
-}
-
-pub(crate) fn atoi_u8(digits: &[u8]) -> Option<u8> {
-    let mut num: u8 = 0;
-    let len = digits.len();
-    for (i, digit) in digits.iter().enumerate() {
-        let digit = ascii_to_digit(*digit)?;
-        let mut exp = 1;
-        for _ in 0..(len - i - 1) {
-            exp *= 10;
-        }
-        num += exp * digit;
-    }
-    Some(num)
 }
 
 pub(crate) fn atoi_usize(digits: &[u8]) -> Option<usize> {
