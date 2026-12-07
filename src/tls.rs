@@ -32,9 +32,11 @@ where
         buf.extend_from_slice(header.as_bytes()).unwrap();
         buf.extend_from_slice(pem).unwrap();
         buf.push(0).unwrap();
-        self.write_bus(&[buf.as_slice()])
-            .await
-            .map_err(|_| SocketError::WriteError)?;
+        let written = self.write_bus(&[buf.as_slice()]).await;
+        // The buffer can hold the client key. Zero it before the `?`.
+        buf.fill(0);
+        core::hint::black_box(&buf);
+        written.map_err(|_| SocketError::WriteError)?;
         let mut response = [0u8; 128];
         let reply = self
             .receive(&mut response)

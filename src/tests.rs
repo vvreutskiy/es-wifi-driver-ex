@@ -29,6 +29,8 @@ struct Mock {
     yield_in_reset: bool,
     /// When the replies run out, `read` fails with a timeout (the error is `true`), not `false`.
     timeout: bool,
+    /// How long `read` blocks (a real sleep, no yield): a stalled write takes time, a dead peer does not.
+    delay: std::time::Duration,
 }
 
 impl Bus for Mock {
@@ -59,6 +61,9 @@ impl Bus for Mock {
     }
 
     async fn read(&mut self, response: &mut [u8]) -> Result<usize, bool> {
+        if !self.delay.is_zero() {
+            std::thread::sleep(self.delay);
+        }
         let reply = self.replies.pop_front().ok_or(self.timeout)?;
         // Like the real bus: the bytes that do not fit are dropped.
         let len = reply.len().min(response.len());
@@ -1143,6 +1148,18 @@ fn udp_bind_multiple_returns_the_socket() {
 
     assert!(socket.is_ok());
     assert_eq!(wifi_sent(&wifi).len(), 5);
+    assert_eq!(block_on(wifi.adapter.lock()).servers, 0b1);
+}
+
+#[test]
+fn udp_bind_returns_open_error_for_a_fourth_server() {
+    let mut driver = driver(&[]);
+    driver.servers = 0b0111;
+
+    let result = block_on(driver.udp_bind(8091));
+
+    assert!(matches!(result, Err(SocketError::OpenError)));
+    assert!(sent(&driver).is_empty());
 }
 
 #[test]
@@ -2010,14 +2027,41 @@ fn write_caps_a_count_above_the_chunk() {
 #[test]
 fn write_returns_timeout_when_the_peer_takes_nothing() {
     let mut driver = driver(&[OK, S3_TIMEOUT]);
+    driver.bus.delay = SLOW;
 
     let result = block_on(driver.write(0, b"hello", PY_DEFAULT_MS));
 
     assert!(matches!(result, Err(SocketError::Timeout)));
+    assert_eq!(driver.peer_closed, 0);
+}
+
+/// A `-1` slower than this is a stall. A dead peer answers at once (the limit is 100 ms).
+const SLOW: std::time::Duration = std::time::Duration::from_millis(150);
+
+#[test]
+fn write_returns_socket_closed_for_a_fast_minus_one() {
+    let mut driver = driver(&[OK, S3_TIMEOUT]);
+
+    let result = block_on(driver.write(0, b"hello", PY_DEFAULT_MS));
+
+    assert!(matches!(result, Err(SocketError::SocketClosed)));
+    assert_eq!(driver.peer_closed, 0b1);
 }
 
 #[test]
-fn write_returns_the_chunks_before_a_timeout() {
+fn write_keeps_timeout_below_a_short_py() {
+    // PY 5 ms: the limit is 5 ms, not 100 ms.
+    let mut driver = driver(&[OK, OK, S3_TIMEOUT]);
+    driver.bus.delay = std::time::Duration::from_millis(50);
+
+    let result = block_on(driver.write(0, b"hello", 5));
+
+    assert!(matches!(result, Err(SocketError::Timeout)));
+    assert_eq!(driver.peer_closed, 0);
+}
+
+#[test]
+fn write_returns_the_chunks_before_a_peer_close() {
     let buf = [7u8; 1201];
     let mut driver = driver(&[OK, &s3_reply(1200), S3_TIMEOUT]);
 
@@ -2025,6 +2069,54 @@ fn write_returns_the_chunks_before_a_timeout() {
         block_on(driver.write(0, &buf, PY_DEFAULT_MS)).unwrap(),
         1200
     );
+    assert_eq!(driver.peer_closed, 0b1);
+}
+
+#[test]
+fn a_write_after_a_stall_keeps_timeout() {
+    let buf = [7u8; 1201];
+    let mut driver = driver(&[OK, &s3_reply(1200), S3_TIMEOUT]);
+    driver.bus.delay = SLOW;
+
+    // A stall after a chunk: `Ok(1200)`, and no peer close mark.
+    assert_eq!(
+        block_on(driver.write(0, &buf, PY_DEFAULT_MS)).unwrap(),
+        1200
+    );
+    assert_eq!(driver.peer_closed, 0);
+
+    // Every later `S3` answers `-1` in about 230 ms (board), slower than a dead peer.
+    driver.bus.replies.extend([OK.to_vec(), S3_TIMEOUT.to_vec()]);
+    let result = block_on(driver.write(0, b"hello", PY_DEFAULT_MS));
+
+    assert!(matches!(result, Err(SocketError::Timeout)));
+    assert_eq!(driver.peer_closed, 0);
+}
+
+#[test]
+fn read_ends_after_a_write_saw_the_peer_close() {
+    let mut driver = driver(&[]);
+    let read = |driver: &mut DriverState<Mock>, reply: &[u8]| {
+        driver.bus.replies.extend([OK, OK, OK, reply].map(<[u8]>::to_vec));
+        block_on(driver.read(0, &mut [0u8; 16]))
+    };
+
+    // No mark: an empty reply is "no data yet".
+    assert_eq!(read(&mut driver, PLAIN_OK).unwrap(), 0);
+    driver.bus.replies.extend([OK.to_vec(), S3_TIMEOUT.to_vec()]);
+    assert!(block_on(driver.write(0, b"hello", PY_DEFAULT_MS)).is_err());
+    // Data first, then the end.
+    assert_eq!(read(&mut driver, b"\r\nhello\r\nOK\r\n> ").unwrap(), 5);
+    let result = read(&mut driver, PLAIN_OK);
+    assert!(matches!(result, Err(SocketError::SocketClosed)));
+
+    // `rearm` and `socket` clear the mark.
+    driver.bus.replies.extend([OK.to_vec(), OK.to_vec()]);
+    block_on(driver.rearm(0)).unwrap();
+    assert_eq!(driver.peer_closed, 0);
+    driver.peer_closed = 0b1;
+    driver.socket().unwrap();
+    assert_eq!(driver.peer_closed, 0);
 }
 
 #[test]
@@ -2168,6 +2260,7 @@ fn socket_write_all_ends_with_timeout() {
     let wifi = joined_wifi(&[OK, OK, OK, OK, TCP_CONNECTED]);
     let mut socket = block_on(wifi.connect("192.168.100.102:8088".parse().unwrap())).unwrap();
     feed(&wifi, &[OK, S3_TIMEOUT]);
+    block_on(wifi.adapter.lock()).bus.delay = SLOW;
 
     let result = block_on(socket.write_all(b"hello"));
 
@@ -2180,6 +2273,7 @@ fn timeout_has_the_timed_out_kind() {
 
     assert_eq!(SocketError::Timeout.kind(), ErrorKind::TimedOut);
     assert_eq!(SocketError::WriteError.kind(), ErrorKind::Other);
+    assert_eq!(SocketError::SocketClosed.kind(), ErrorKind::ConnectionReset);
 }
 
 // Captured from a B-L475E-IOT01A board (firmware C3.5.2.7): the time after the join, and the
@@ -2252,7 +2346,7 @@ fn utc_time_accepts_the_smallest_time() {
 }
 
 #[test]
-fn write_all_with_a_short_count_then_a_timeout() {
+fn write_all_with_a_short_count_then_socket_closed() {
     use embedded_io_async::Write as _;
     let wifi = joined_wifi(&[OK, OK, OK, OK, TCP_CONNECTED]);
     let mut socket = block_on(wifi.connect("192.168.100.102:8088".parse().unwrap())).unwrap();
@@ -2260,7 +2354,7 @@ fn write_all_with_a_short_count_then_a_timeout() {
 
     let result = block_on(socket.write_all(b"hello"));
 
-    assert!(matches!(result, Err(SocketError::Timeout)));
+    assert!(matches!(result, Err(SocketError::SocketClosed)));
 }
 
 #[test]
@@ -3464,6 +3558,43 @@ fn listen_returns_open_error_when_all_slots_are_in_use() {
 
     assert!(matches!(result, Some(Err(SocketError::OpenError))));
     assert!(wifi_sent(&wifi).is_empty());
+}
+
+#[test]
+fn listen_returns_open_error_for_a_fourth_server() {
+    let wifi = joined_wifi(&[]);
+    block_on(wifi.adapter.lock()).servers = 0b0111;
+
+    let result = within(300, wifi.listen(8080));
+
+    assert!(matches!(result, Some(Err(SocketError::OpenError))));
+    assert!(wifi_sent(&wifi).is_empty());
+    // `stop_server` frees the count.
+    feed(&wifi, &[OK, OK]);
+    block_on(wifi.adapter.lock()).servers = 0b1000;
+    block_on(block_on(wifi.adapter.lock()).stop_server(3));
+    assert_eq!(block_on(wifi.adapter.lock()).servers, 0);
+}
+
+#[test]
+fn a_reset_frees_the_server_count() {
+    let wifi = joined_wifi(&[]);
+    {
+        let mut adapter = block_on(wifi.adapter.lock());
+        for _ in 0..3 {
+            adapter.socket_pool.try_open();
+        }
+        adapter.servers = 0b0111;
+        adapter.bus.replies.push_back(OK.to_vec());
+        block_on(adapter.start()).unwrap();
+        adapter.joined = true;
+        adapter.bus.replies.extend(std::iter::repeat_n(OK.to_vec(), 6));
+    }
+
+    let result = within(300, wifi.listen(8080));
+
+    assert!(matches!(result, Some(Ok(_))));
+    assert_eq!(block_on(wifi.adapter.lock()).servers, 0b0111 | 0b1000);
 }
 
 #[test]

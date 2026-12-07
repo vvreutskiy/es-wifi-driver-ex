@@ -85,10 +85,15 @@ where
         if self.udp_ports.contains(&port) {
             return Err(SocketError::ListenError);
         }
+        // A reset ended the stale servers in the module.
+        if (self.servers & !self.stale).count_ones() >= 3 {
+            return Err(SocketError::OpenError);
+        }
         let handle = self.socket()?;
         match self.udp_server_setup(handle, port).await {
             Ok(()) => {
                 self.udp_ports[handle as usize] = port;
+                self.servers |= 1 << handle;
                 Ok(handle)
             }
             Err(e) => {
@@ -209,7 +214,8 @@ where
 /// address is always `0.0.0.0` with a port: the driver does not know its own IP. Waits until
 /// `run` has joined the network. A bad address returns `ConnectError` (connect) or
 /// `ListenError` (bind) at once, also when the network is not joined. `OpenError` means that
-/// the 4 sockets of the module are in use (TCP and UDP together).
+/// the 4 sockets of the module are in use (TCP and UDP together), or 3 servers (TCP listeners
+/// and bound UDP sockets together) already run: a 4th makes `S3` time out on all server sockets.
 ///
 /// A datagram has 1 to 1460 bytes. A datagram of 0 bytes is not sent and not received. A larger
 /// datagram that arrives is cut by the module, so `receive_into` returns at most 1460, not the

@@ -26,7 +26,7 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 * MAC address and IP settings: `EsWifi::mac` (command `Z5`) and `EsWifi::network_info` (command `C?`). Both work before the join
 * Static IP and DNS: the `ip_config` parameter of `EsWifi::run` (commands `C4`, `C6` to `CA`)
 * Access point mode: `EsWifi::run_ap` (commands `MS`, `AS`, `A1`, `A2`, `AC`, `AD`), WPA2 only (see Access point mode)
-* End of stream: `read` returns `Ok(0)` after the peer closed (FIN), once all data is read. After an RST, or when `write` came first after the FIN, `read` waits for data that never comes. Drop the socket after `Ok(0)` (checked on a TCP client)
+* End of stream: `read` returns `Ok(0)` after the peer closed (FIN), once all data is read. After an RST, `read` returns `Ok(0)` once a write has failed with `SocketClosed` (board, 3 of 3). When `write` came first after a FIN, that write works and only the next write fails (board). An RST with no write after it cannot be seen: the module gives an empty reply until `P6=0` (`PK` does not help, board). Use a read timeout in the app. Drop the socket after `Ok(0)` (checked on a TCP client)
 * Logging with `defmt` or `log` (feature `defmt` or `log`; use one of them)
 * Full async support, based on `embassy` libraries
 
@@ -66,7 +66,7 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 * The driver sends `MS=1`, so the module sends no station join message. The driver does not report stations. `AR` gives the connected stations, and `AA` is only the DHCP list.
 * `[TCP SVR] Accepted` messages come as before.
 * Limits: WPA2 only. The SSID is 1 to 32 bytes. The key is 8 to 32 bytes. The channel is 1 to 13. Only printable ASCII, and no comma: the module drops non-ASCII bytes of the SSID, gives an error for a comma in the SSID, and cuts a key at a comma without an error. `run_ap` returns `Join(InvalidApConfig)` for another value, and sends nothing.
-* `A?` shows the key in plain text. The driver never sends `A?`, and never logs the key. `ApConfig` has no `Debug`. The `A2` command string is on the stack and is not cleared, like the `C2` string.
+* `A?` shows the key in plain text. The driver never sends `A?`, and never logs the key. `ApConfig` has no `Debug`. The `A2` command string is cleared after the send (best effort: a copy made by a move usually stays, and a dropped future skips the clear).
 
 ## Scan and ping
 
@@ -90,7 +90,7 @@ Checked on the board (firmware C3.5.2.7):
 
 Checked on the board (firmware C3.5.2.7):
 
-* A write that the peer does not take returns `Timeout` about 0.2 s after the timeout. The connection is then dead: every later write returns `Timeout` at once. Drop the socket. The other commands still work.
+* A write that the peer does not take returns `Timeout` about 0.2 s after the timeout (when it had sent no data; else `Ok(n)`). The connection is then dead: every later write returns `Timeout` in about 0.23 s, and `read` does not end (board). A dead peer (FIN or RST) is different: `S3` answers `-1` in 8 to 17 ms, the write returns `SocketClosed`, and `read` returns `Ok(0)` once the data is read (board). After a module reset: not checked (`SocketClosed` if the module answers `-1`). With a `PY` under about 20 ms, a dead peer still shows as `Timeout`. Drop the socket. The other commands still work.
 * The module counts data as written when it takes it, not when the peer gets it. In a test the module reported 5011 bytes and the peer got 1012.
 * `PY` is one value for the whole module, and it is also the connect timeout. The driver sends the socket value before a write that needs it, and 10 s before each connect. `S2`, the write timeout in the manual, has no effect on this firmware: the driver does not send it.
 * `PY` does not bound UDP sends. TLS writes use the same path as TCP; a stalled TLS peer is not checked.
@@ -114,7 +114,7 @@ The module behavior comes from a board spike (firmware C3.5.2.7, a Mosquitto bro
 * **The recovery after a broker failure is not reliable.** In 1 of 3 board runs, the module answered a publish after a broker restart with an error after 1.7 s (`WriteError`), not with a hang. The driver then does not reset the module. The drop of the session hung, and the next `mqtt_connect` took 34 s. With a TCP loop at the same time, the TCP echo stopped for 60 to 76 s, the MQTT `Timeout` came after 69 s, and in 1 of 2 runs the driver did not recover in 150 s. A wrong password gave `ConnectError` after 12 s, with no reset, in 1 of 2 runs. Use MQTT with a broker that stays up. After an MQTT error, call `rejoin` to reset the module.
 * The module has no command that clears a subscribe topic, and an empty topic makes it subscribe to the topic `2`. The driver sends all 3 `PM=1` indexes. An unused index gets a copy of topic 0: the broker sees the same SUBSCRIBE again, and a message arrives once. With no topic, all 3 indexes get `"`: the broker sees SUBSCRIBEs to the topic `"`, and a message arrives when somebody publishes to that topic. Deny that topic in the broker ACL.
 * A message of more than 1460 bytes (2000 on the board) makes the call time out, and the driver resets the module. Anybody who can publish to a subscribed topic can do that. Set `message_size_limit` in the broker.
-* The module keeps the password in plain text, and the module command `PM` shows it. The driver never sends a bare `PM` and never logs the user name or the password. The driver does not clear its command string on the stack. A login on a plain TCP port sends the password as plain text on the network.
+* The module keeps the password in plain text, and the module command `PM` shows it. The driver never sends a bare `PM` and never logs the user name or the password. The driver clears its command string after the send (best effort: a copy made by a move usually stays, and a dropped future skips the clear). A login on a plain TCP port sends the password as plain text on the network.
 * `connect`, `tls_connect` and `listen` return `OpenError` until `run` has closed a dropped socket.
 * A session that hangs and is then dropped holds the adapter for about 30 s: `run` tries the close 3 times with a 10 s limit each.
 * Not supported: TLS, will, retain, QoS 1 or 2 for the subscribe, the topic of a received message, a clean session that is off, and a reconnect by the module.
@@ -125,7 +125,7 @@ Checked on the board with firmware C3.5.2.7:
 
 * One server has one current client. Up to 6 other clients wait in a queue (`P8=6`, checked with 3). `accept` closes the current client and gets the oldest waiting one (`P5=10`).
 * `P7` (the request TCP loop) does not give more clients at the same time. `P5=1` and then `P7=1` before the first client stops the module until a reset. The driver does not use `P7`.
-* To serve several clients at the same time, call `listen` on different ports. 3 servers work. With 4 servers, `S3` times out on all sockets.
+* To serve several clients at the same time, call `listen` on different ports. At most 3 servers (TCP listeners and bound UDP sockets together). The 4th `listen` or bind returns `OpenError` and sends no command. With 4 servers, `S3` times out on all server sockets (board). The 4th slot works as a TCP client.
 * Two servers on the same port are not possible: the second `listen` returns `ListenError`.
 
 ## TLS limits
@@ -143,7 +143,8 @@ Checked on the board (firmware C3.5.2.7):
 * The client identity must be RSA-2048 (`BEGIN RSA PRIVATE KEY`), because the module needs a CA, a client certificate and a client key together. The server does not have to check them.
 * `set_tls_credentials` writes flash: call it only when the files change. An identical rewrite answers `Match`.
 * Each PEM has at most 1708 bytes. A PEM of 1842 bytes hangs the module.
-* The example's `tls/` files are dummies. `tls/client.key` is a public key that only satisfies the module; never use it for anything else. The dummy certificates expire on 2027-01-05, and whether the module checks the dates is NOT tested.
+* The example's `tls/` files are dummies. `tls/client.key` is a public key that only satisfies the module; never use it for anything else. The dummy certificates are valid from 2026-12-07 to 2036-12-04. The module does not check the validity dates of the server certificate: an expired and a not-yet-valid server certificate both connected (board, C3.5.2.7). An expired CA was not tested.
+* Because the dates are not checked, a server key that leaked stays valid. To revoke it, make a new CA and write it again.
 
 ## Custom Bus
 

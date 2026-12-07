@@ -38,6 +38,8 @@ where
 
     /// Close the client and wait for the next one. The module does not do it by itself.
     pub(crate) async fn rearm(&mut self, handle: u8) -> Result<(), SocketError> {
+        // Before any await: the next client is a new connection.
+        self.peer_closed &= !(1 << handle);
         let err = SocketError::AcceptError;
         self.at_ok(command!(8, "P0={}", handle), err).await?;
         self.at_ok(command!(8, "P5=10"), err).await
@@ -45,6 +47,8 @@ where
 
     pub(crate) async fn stop_server(&mut self, handle: u8) {
         self.udp_ports[handle as usize] = 0;
+        // Before any await: a dropped future must not keep the count.
+        self.servers &= !(1 << handle);
         let err = SocketError::CloseError;
         // A reset ended the server in the module: send nothing to the dead slot.
         let stale = self.stale & (1 << handle) != 0;
@@ -92,13 +96,18 @@ where
     /// connect and wait in a queue of up to 6 (`P8=6`). The next `accept` gets the oldest one.
     ///
     /// Waits until `run` has joined the network. Wrap the call in `with_timeout` to limit that wait.
-    /// Returns `OpenError` when the 4 socket slots are in use.
+    /// Returns `OpenError` when the 4 socket slots are in use, or when 3 servers (TCP listeners
+    /// and bound UDP sockets together) already run: with a 4th, `S3` times out on all server sockets.
     pub async fn listen(&self, port: u16) -> Result<EsWifiListener<'_, B>, SocketError> {
         let (handle, generation) = loop {
             {
                 let mut adapter = self.lock().await;
                 if adapter.joined {
                     self.stop_servers(&mut adapter).await;
+                    // A reset ended the stale servers in the module.
+                    if (adapter.servers & !adapter.stale).count_ones() >= 3 {
+                        return Err(SocketError::OpenError);
+                    }
                     let handle = adapter.socket()?;
                     if let Err(e) = adapter.listen(handle, port).await {
                         // Open -> HalfClosed -> Closed
@@ -106,6 +115,7 @@ where
                         adapter.socket_pool.close(handle);
                         return Err(e);
                     }
+                    adapter.servers |= 1 << handle;
                     break (handle, adapter.generation);
                 }
             }

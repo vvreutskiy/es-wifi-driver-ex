@@ -34,7 +34,16 @@ NOTE: There are multiple variants of this kit, so the example might need modific
   socketserver.ThreadingTCPServer(("", int(sys.argv[3])), Echo).serve_forever()
   ```
   The board gives up on the echo after 10 s, so a server that does not echo (for example `openssl s_server`) does not hang the example.
-  The files in `tls/` are dummies for this example only, and `tls/client.key` is a public key that only satisfies the module. The dummy certificates expire on 2027-01-05; whether the module checks the dates is NOT tested. The module needs a client certificate and key to verify the server (`P9=2`); the server does not have to check them. The module keeps them in its flash (certificate set 3): set `TLS_WRITE_CERTS=1` for one run to write `tls/*`, then remove it.
+  The files in `tls/` are dummies for this example only, and `tls/client.key` is a public key that only satisfies the module. The dummy certificates are valid from 2026-12-07 to 2036-12-04. The module does not check the validity dates of the server certificate: an expired and a not-yet-valid server certificate both connected (board, C3.5.2.7). The module needs a client certificate and key to verify the server (`P9=2`); the server does not have to check them. The module keeps them in its flash (certificate set 3): set `TLS_WRITE_CERTS=1` for one run to write `tls/*`, then remove it.
+  The echo server on `TLS_HOST` must use a leaf signed by this CA, and start it again after a reboot. The CA key is not in the repository. To make a server certificate, make a new CA too, replace all 3 files in `tls/`, and run once with `TLS_WRITE_CERTS=1`. Make new files (replace `<TLS_HOST>` with the IP of the server):
+  ```
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -sha256 -days 3650 -subj /CN=es-wifi-example-ca -keyout ca.key -out ca.pem
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=<TLS_HOST> -keyout server.key -out server.csr
+  printf 'subjectAltName=IP:<TLS_HOST>' > san.txt
+  openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -sha256 -days 3650 -extfile san.txt -out server.pem
+  openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 -subj /CN=es-wifi-example-client -keyout client.pkcs8.key -out client.pem
+  openssl rsa -in client.pkcs8.key -traditional -out client.key
+  ```
 
 ## Configuring
 

@@ -87,9 +87,11 @@ where
     /// (the module default).
     ///
     /// When the peer takes no data in this time, `write` returns `Timeout` about 0.2 s after the
-    /// timeout. The connection is then dead: every later write returns `Timeout` at once, so
-    /// drop the socket. `Timeout` can also mean a connection that was already dead: the reply
-    /// after a module reset or a peer close is not measured. Other sockets wait while a write waits (the adapter is locked).
+    /// timeout (`Ok(n)` when it had sent data). The connection is then dead: each later write
+    /// returns `Timeout` in about 0.23 s and `read` does not end, so drop the socket. A peer that
+    /// closed (FIN or RST) gives `SocketClosed`, and `read` then ends with `Ok(0)`. With a timeout under about 20 ms,
+    /// a dead peer still shows as `Timeout`. Other sockets wait while a write waits (the adapter
+    /// is locked).
     ///
     /// The module has one value for all sockets, and it also uses it for the connect. So the
     /// driver sends it before each write that needs another value, and sets 10 s again before
@@ -111,6 +113,7 @@ impl embedded_io::Error for SocketError {
     fn kind(&self) -> embedded_io::ErrorKind {
         match self {
             SocketError::Timeout => embedded_io::ErrorKind::TimedOut,
+            SocketError::SocketClosed => embedded_io::ErrorKind::ConnectionReset,
             _ => embedded_io::ErrorKind::Other,
         }
     }

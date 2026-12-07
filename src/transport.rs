@@ -37,6 +37,10 @@ pub(crate) struct DriverState<B: Bus> {
     /// Bit n is set when slot n was in use at the last reset: the module has forgotten it, so
     /// `close` frees it with no command. `socket` clears the bit.
     pub(crate) stale: u8,
+    /// Bit n: slot n is a TCP listener or a bound UDP socket. The module serves at most 3.
+    pub(crate) servers: u8,
+    /// Bit n: a write saw the peer of slot n close (a fast `-1`). `socket` and `rearm` clear it.
+    pub(crate) peer_closed: u8,
     /// The `CB` value of the next join.
     pub(crate) join_retries: u8,
     /// Send `CC=2` at the next join.
@@ -61,6 +65,8 @@ impl<B: Bus> DriverState<B> {
             py: PY_DEFAULT_MS,
             mqtt: None,
             stale: 0,
+            servers: 0,
+            peer_closed: 0,
             join_retries: JOIN_RETRIES_DEFAULT,
             auto_connect: false,
             join_failed: false,
@@ -153,6 +159,7 @@ impl<B: Bus> DriverState<B> {
     pub(crate) fn socket(&mut self) -> Result<u8, SocketError> {
         let h = self.socket_pool.try_open().ok_or(SocketError::OpenError)?;
         self.stale &= !(1 << h);
+        self.peer_closed &= !(1 << h);
         trace!("Opened socket {}", h);
         Ok(h)
     }
@@ -169,14 +176,15 @@ impl<B: Bus> DriverState<B> {
         if !command.len().is_multiple_of(2) {
             command.push('\n').unwrap();
         }
-        match self.send(command.as_bytes(), response).await {
-            Ok(reply) => Ok(reply),
-            Err(_) => {
-                // Only the command name: the arguments can hold the PSK (C2).
-                debug!("AT command failed: {:?}", command.get(..2).unwrap_or(""));
-                Err(err)
-            }
+        let result = self.send(command.as_bytes(), response).await;
+        if result.is_err() {
+            // Only the command name: the arguments can hold the PSK (C2).
+            debug!("AT command failed: {:?}", command.get(..2).unwrap_or(""));
         }
+        // The command can hold a password (C2, A2, PM=4). Zero bytes are valid UTF-8.
+        unsafe { command.as_mut_vec() }.fill(0);
+        core::hint::black_box(&command);
+        result.map_err(|_| err)
     }
 
     /// Send `PY` only when the module has another value. `PY` is one value for the whole module.

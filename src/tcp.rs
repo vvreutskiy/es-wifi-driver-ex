@@ -3,6 +3,7 @@ use crate::error::SocketError;
 use crate::parser::{self, CloseResponse, ConnectResponse, ReadResponse, WriteResponse};
 use crate::transport::{DriverState, PY_DEFAULT_MS};
 use core::net::SocketAddr;
+use embassy_time::{Duration, Instant};
 
 impl<B> DriverState<B>
 where
@@ -112,6 +113,7 @@ where
         let mut sent = 0;
         for chunk in buf.chunks(1200) {
             trace!("Writing {} bytes to adapter", chunk.len());
+            let start = Instant::now();
             match self.s3(chunk).await {
                 Ok(n) => {
                     // A count above the chunk must not make `write_all` slice out of range.
@@ -120,8 +122,19 @@ where
                         break;
                     }
                 }
+                // A dead peer (FIN or RST) answers `-1` in 8 to 16 ms. A stall takes `PY` and
+                // about 220 ms more. With `PY` under about 20 ms the two look the same.
+                Err(SocketError::Timeout)
+                    if start.elapsed() < Duration::from_millis(timeout_ms.min(100).into()) =>
+                {
+                    self.peer_closed |= 1 << handle;
+                    if sent > 0 {
+                        break;
+                    }
+                    return Err(SocketError::SocketClosed);
+                }
                 // embedded-io: a write that sent data returns `Ok(n)`, and the next call returns
-                // the error. Else a retry sends the chunks twice. The next write gets `Timeout` at once.
+                // the error. Else a retry sends the chunks twice. The next write gets `SocketClosed`.
                 Err(SocketError::Timeout) if sent > 0 => break,
                 Err(e) => return Err(e),
             }
@@ -163,6 +176,7 @@ where
                 buf.len(),
                 pos
             );
+            let peer_closed = self.peer_closed & (1 << handle) != 0;
             let response = self.receive(&mut response).await.map_err(|_| {
                 debug!("[{}] READ 8", handle);
                 SocketError::ReadError
@@ -172,6 +186,10 @@ where
             //trace!("{:02x}", response);
 
             match parser::parse_response(response) {
+                // A write saw the peer close: an empty reply is the end of the stream.
+                Ok((_, ReadResponse::Ok(data))) if data.is_empty() && peer_closed => {
+                    Err(SocketError::SocketClosed)
+                }
                 Ok((_, ReadResponse::Ok(data))) => {
                     if pos + data.len() > buf.len() {
                         trace!(
