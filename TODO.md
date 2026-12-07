@@ -1,15 +1,5 @@
 # TODO
 
-## Features
-
-Missing compared with the ST `es_wifi.c` driver and the IWIN command reference.
-Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
-
-- TLS: real client certificates for mutual TLS (works on the board with the dummy RSA pair).
-- Access point: open, WPA and WPA+WPA2 security; station list (`AR`); STA and AP at the same time.
-- MQTT: TLS, will, retain, QoS 1 and 2 for the subscribe, the topic of a received message, and a blocking receive.
-- Over-the-air update.
-
 ## Issues
 
 ### Other issues
