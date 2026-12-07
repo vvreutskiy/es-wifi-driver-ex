@@ -7,7 +7,6 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 
 - TLS: real client certificates for mutual TLS (works on the board with the dummy RSA pair).
 - Access point mode: `A0`–`A2`.
-- Multi-client server: `P7`.
 - MQTT: TLS, will, retain, QoS 1 and 2 for the subscribe, the topic of a received message, and a blocking receive.
 - Over-the-air update.
 
@@ -20,6 +19,7 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 - The Wi-Fi join often failed 2 or 3 times before it worked. A failed join takes about 20 s with `CB=2` (board: 6 to 10 s per try). The read path fixes of 2026-12-06 (stuffing, ready pin wait) may have removed this: the last 4 board runs joined at the first try. Counted with commit 49ed487 (2026-12-06): 3 failures in 12 starts, in 2 of the starts, always `Join(UnableToAssociate)`, 8 to 17 s each; the joins took 3.5 to 17.6 s. So the stuffing fix did not remove it. No count on the old commit. With commit 40c8fab (2026-12-07): the first join after a reset failed in 5 of 11 joins (12 to 17 s, then the next try worked). The cause can be the access point.
 - UDP `receive_into` has no timeout and its future must not be dropped. Add a receive with a timeout that ends between two `R0` commands.
 - A read on a closed client returns `ReadError`, not `Ok(0)`.
+- 4 servers at the same time make `S3` time out on all sockets (board, 2026-12-07: about 9.9 s, then `-1 ERROR`). 3 servers work. `listen` does not stop a 4th server.
 - `parser::atoi_u8` overflows for values above 255 and panics in debug builds (used by `ip_addr` in the join and connect reply parsers).
 - TLS: the module sends no SNI and checks no host name; P-384 and RSA servers fail (C3.5.2.7).
 - TLS: `P6=1` to a closed port, or a server handshake of about 1 KB or more, hangs the module; the driver resets it after 10 s. Find a way to detect a closed port first.

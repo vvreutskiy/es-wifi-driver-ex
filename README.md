@@ -11,7 +11,7 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 
 * Implements `embedded-nal-async` traits
 * Implements `embedded-io-async` traits
-* TCP server: `EsWifi::listen` and `EsWifiListener::accept`, one client at a time
+* TCP server: `EsWifi::listen` and `EsWifiListener::accept`, one client at a time. Up to 6 other clients wait in a queue. Several clients on one port at the same time are not possible (see Server limits)
 * DNS lookup, IPv4 only: `embedded_nal_async::Dns` (command `D0`)
 * UDP, IPv4 only: `embedded_nal_async::UdpStack`, with connected and bound sockets and datagrams of 1 to 1460 bytes. Use `UdpStack::connect(&network, ..)`: `network.connect(..)` is TCP
 * TLS client, IPv4 only: `EsWifi::set_tls_credentials` and `EsWifi::tls_connect`. The module checks the server against one CA (see TLS limits). `EsWifi::tls_connect_insecure` does not check the server
@@ -96,6 +96,15 @@ The module behavior comes from a board spike (firmware C3.5.2.7, a Mosquitto bro
 * `connect`, `tls_connect` and `listen` return `OpenError` until `run` has closed a dropped socket.
 * A session that hangs and is then dropped holds the adapter for about 30 s: `run` tries the close 3 times with a 10 s limit each.
 * Not supported: TLS, will, retain, QoS 1 or 2 for the subscribe, the topic of a received message, a clean session that is off, and a reconnect by the module.
+
+## Server limits
+
+Checked on the board with firmware C3.5.2.7:
+
+* One server has one current client. Up to 6 other clients wait in a queue (`P8=6`, checked with 3). `accept` closes the current client and gets the oldest waiting one (`P5=10`).
+* `P7` (the request TCP loop) does not give more clients at the same time. `P5=1` and then `P7=1` before the first client stops the module until a reset. The driver does not use `P7`.
+* To serve several clients at the same time, call `listen` on different ports. 3 servers work. With 4 servers, `S3` times out on all sockets.
+* Two servers on the same port are not possible: the second `listen` returns `ListenError`.
 
 ## TLS limits
 

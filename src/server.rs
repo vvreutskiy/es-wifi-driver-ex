@@ -16,7 +16,7 @@ where
         self.at_ok(command!(8, "P0={}", handle), err).await?;
         self.at_ok(command!(16, "PK=1,3000"), err).await?;
         self.at_ok(command!(8, "P1=0"), err).await?;
-        self.at_ok(command!(8, "P8=1"), err).await?;
+        self.at_ok(command!(8, "P8=6"), err).await?;
         self.at_ok(command!(16, "P2={}", port), err).await?;
         self.at_ok(command!(8, "P5=11"), err).await
     }
@@ -88,8 +88,8 @@ impl<B> EsWifi<B>
 where
     B: Bus,
 {
-    /// Start a TCP server on `port`. The module serves one client at a time. A second client
-    /// connects, but it waits until the first client is gone.
+    /// Start a TCP server on `port`. The module serves one client at a time. Other clients
+    /// connect and wait in a queue of up to 6 (`P8=6`). The next `accept` gets the oldest one.
     ///
     /// Waits until `run` has joined the network. Wrap the call in `with_timeout` to limit that wait.
     /// Returns `OpenError` when the 4 socket slots are in use.

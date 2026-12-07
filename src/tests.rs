@@ -314,7 +314,7 @@ fn listen_sends_the_server_settings() {
             "P0=1\r\n",
             "PK=1,3000\r",
             "P1=0\r\n",
-            "P8=1\r\n",
+            "P8=6\r\n",
             "P2=8080\r",
             "P5=11\r"
         ]
