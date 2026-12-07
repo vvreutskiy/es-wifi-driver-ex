@@ -61,6 +61,8 @@ where
     pub(crate) stop_pending: Cell<u8>,
     /// Bit n is set when the client on socket n has been dropped and not yet closed.
     pub(crate) close_pending: Cell<u8>,
+    /// `rejoin` or a wedge asked `run` to reset the module and join again.
+    pub(crate) rejoin_pending: Cell<bool>,
     /// The `PY` value, in ms, that new sockets start with.
     pub(crate) write_timeout_ms: Cell<u16>,
     /// An `EsWifiMqtt` exists. The module has one MQTT client.
@@ -85,6 +87,7 @@ where
             control: Channel::new(),
             stop_pending: Cell::new(0),
             close_pending: Cell::new(0),
+            rejoin_pending: Cell::new(false),
             write_timeout_ms: Cell::new(transport::PY_DEFAULT_MS),
             mqtt_owned: Cell::new(false),
             join_retries: Cell::new(transport::JOIN_RETRIES_DEFAULT),
@@ -135,11 +138,13 @@ where
 
     /// The module does not answer. New calls wait for the join, and `run` resets the module: the
     /// pin reset drops the reply that a cut command left in it.
-    pub(crate) async fn wedged(&self, mut adapter: LocalMutexGuard<'_, DriverState<B>>) {
+    pub(crate) fn wedged(&self, mut adapter: LocalMutexGuard<'_, DriverState<B>>) {
         adapter.joined = false;
         adapter.started = false;
         drop(adapter);
-        self.control.send(Control::Rejoin).await;
+        self.rejoin_pending.set(true);
+        // A full channel already holds a wake for `run`.
+        let _ = self.control.try_send(Control::Sweep);
     }
 
     /// Open a socket. Waits until `run` has joined the network: before that, the module is not
@@ -201,7 +206,7 @@ where
     ///
     /// The module sends no message when the link is lost. [`EsWifi::run`] checks it by itself
     /// (see [`EsWifi::set_link_check`]). Poll this function and call [`EsWifi::rejoin`] only when
-    /// the check is off: with it on, both would reset the module, two resets for one loss.
+    /// the check is off: with it on, both can reset the module, two resets for one loss.
     ///
     /// The errors are [`SocketError`], like the other socket calls, so that the type has no bus
     /// parameter: `ReadError` when the command fails. A failed command is not "disconnected".
@@ -368,12 +373,15 @@ where
     }
 
     /// Ask `run` to reset the module and join the network again, for example after
-    /// [`EsWifi::disconnect`] or a lost link. Returns before the join is done: `listen` waits
-    /// for it. In AP mode, `run_ap` starts the access point again. When the join fails, `run`
+    /// [`EsWifi::disconnect`] or a lost link. Returns at once, before the join is done: `listen`
+    /// waits for it. In AP mode, `run_ap` starts the access point again. When the join fails, `run`
     /// returns the error, but only when the link check is off: else it tries again at the next
-    /// check (see [`EsWifi::set_link_check`]).
+    /// check (see [`EsWifi::set_link_check`]). Two calls before `run` handles the first give one
+    /// reset.
     pub async fn rejoin(&self) {
-        self.control.send(Control::Rejoin).await;
+        self.rejoin_pending.set(true);
+        // A full channel already holds a wake for `run`.
+        let _ = self.control.try_send(Control::Sweep);
     }
 
     /// Reset the module, join the network with `security` and `ip_config`, and run the driver.
@@ -431,6 +439,10 @@ where
         self.reset_mode(mode).await?;
         let mut last_check = Instant::now();
         loop {
+            // A wedge or `rejoin`: reset first, so the sweeps send nothing to a dead module.
+            if self.rejoin_pending.get() {
+                self.try_join(mode, &mut last_check).await?;
+            }
             // A wake is lost when the channel is full, but the bits stay. Every wake sweeps them all.
             if self.stop_pending.get() != 0 {
                 let mut adapter = self.adapter.lock().await;
@@ -451,9 +463,6 @@ where
                 None => Some(self.control.receive().await),
             };
             match woke {
-                Some(Control::Rejoin) => {
-                    self.try_join(mode, &mut last_check).await?;
-                }
                 Some(Control::Sweep) => {}
                 None => {
                     let lost = self.link_lost().await;
@@ -473,6 +482,8 @@ where
         mode: Mode<'_>,
         last_check: &mut Instant,
     ) -> Result<(), Error<B::Error>> {
+        // Each reset covers a pending rejoin. A wedge before the lock is taken gives a second reset.
+        self.rejoin_pending.set(false);
         let result = match self.reset_mode(mode).await {
             Err(Error::Join(e)) if self.link_check.get().is_some() => {
                 warn!("Join failed: {:?}", e);
@@ -504,6 +515,11 @@ where
         // Clear after the lock, so a dropped `run` keeps the bit. Clear before the close: when the
         // close frees the slot, a new owner can set the bit again.
         self.close_pending.set(self.close_pending.get() & !(1 << id));
+        // Only `wedged` gets here with `started == false`: a reset follows, and the module forgets
+        // the slot. `close` then frees it with no command.
+        if !adapter.started {
+            adapter.stale |= 1 << id;
+        }
         while retries > 0 {
             match with_timeout(Duration::from_secs(10), adapter.close(id)).await {
                 Ok(r) => {
@@ -699,5 +715,4 @@ pub struct StaticIp {
 
 pub(crate) enum Control {
     Sweep,
-    Rejoin,
 }

@@ -221,7 +221,7 @@ where
                 adapter.socket_pool.close(handle);
                 adapter.socket_pool.close(handle);
                 // New calls wait for `run` to join again, not 60 s on a wedged module.
-                self.wedged(adapter).await;
+                self.wedged(adapter);
                 return Err(SocketError::Timeout);
             }
             Err(e) => {

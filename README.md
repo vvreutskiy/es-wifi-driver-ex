@@ -13,10 +13,10 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 * Implements `embedded-io-async` traits
 * TCP server: `EsWifi::listen` and `EsWifiListener::accept`, one client at a time. Up to 6 other clients wait in a queue. Several clients on one port at the same time are not possible (see Server limits)
 * DNS lookup, IPv4 only: `embedded_nal_async::Dns` (command `D0`)
-* UDP, IPv4 only: `embedded_nal_async::UdpStack`, with connected and bound sockets and datagrams of 1 to 1460 bytes. Use `UdpStack::connect(&network, ..)`: `network.connect(..)` is TCP
+* UDP, IPv4 only: `embedded_nal_async::UdpStack`, with connected and bound sockets and datagrams of 1 to 1460 bytes. Use `UdpStack::connect(&network, ..)`: `network.connect(..)` is TCP. `receive_timeout` waits at most a given time and returns `Ok(None)` when no datagram came in that time; it ends between two asks of about 0.13 s. Do not use `with_timeout` around a receive
 * TLS client, IPv4 only: `EsWifi::set_tls_credentials` and `EsWifi::tls_connect`. The module checks the server against one CA (see TLS limits). `EsWifi::tls_connect_insecure` does not check the server
 * MQTT client over plain TCP: `EsWifi::mqtt_connect`, `EsWifiMqtt::publish` and `EsWifiMqtt::receive_into` (command `PM`), with a login and up to 3 topics (see MQTT)
-* Link status, signal strength and disconnect: `EsWifi::link_up`, `EsWifi::rssi`, `EsWifi::disconnect` and `EsWifi::rejoin`. `run` checks the link by itself every 30 s (`EsWifi::set_link_check`). Poll `link_up` and call `rejoin` only when the check is off: with it on, that gives two resets
+* Link status, signal strength and disconnect: `EsWifi::link_up`, `EsWifi::rssi`, `EsWifi::disconnect` and `EsWifi::rejoin`. `run` checks the link by itself every 30 s (`EsWifi::set_link_check`). Poll `link_up` and call `rejoin` only when the check is off: with it on, that can give two resets. `rejoin` returns at once; two calls before the reset give one reset
 * Join settings: `EsWifi::set_join_retries` (command `CB`) and `EsWifi::set_auto_connect` (command `CC`) (see Join and reconnect)
 * Wi-Fi scan: `EsWifi::scan` (command `F0`). It returns the 10 strongest access points, also before the join
 * All security types of the module (`C3=0..5`): the `security` parameter of `EsWifi::run` (see Security types)

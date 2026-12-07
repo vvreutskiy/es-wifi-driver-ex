@@ -4,7 +4,7 @@ use crate::transport::DriverState;
 use crate::{parser, Control, EsWifi};
 use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use embassy_sync::channel::DynamicSender;
-use embassy_time::{Duration, Timer};
+use embassy_time::{Duration, Instant, Timer};
 use embedded_nal_async::{ConnectedUdp, UdpStack, UnconnectedUdp};
 
 /// The largest datagram, for `send` and for `R1`. The module accepts `R1=1460` and replies
@@ -225,6 +225,7 @@ where
 ///
 /// `receive_into` waits until a datagram comes. Each ask to the module takes about 130 ms, and the
 /// adapter is free between two asks. Other sockets, `accept` and DNS wait for a short time.
+/// `receive_timeout` returns `Ok(None)` after the time, between two asks.
 ///
 /// After [`EsWifi::disconnect`] or a reset, the sockets return `SocketClosed`: drop them.
 ///
@@ -311,14 +312,40 @@ where
 
     async fn receive_into(&mut self, buffer: &mut [u8]) -> Result<usize, Self::Error> {
         loop {
+            if let Some(len) = self.receive_timeout(buffer, Duration::MAX).await? {
+                return Ok(len);
+            }
+        }
+    }
+}
+
+impl<'a, B> EsWifiUdpSocket<'a, B>
+where
+    B: Bus + 'a,
+{
+    /// Wait for one datagram for at most `timeout`. `Ok(None)`: no datagram came. Asks at least
+    /// once. It stops only between two asks (about 0.13 s each), so it can end about 0.13 s late,
+    /// or longer when another call holds the adapter. Use it, not `with_timeout`: the future must
+    /// not be dropped.
+    pub async fn receive_timeout(
+        &mut self,
+        buffer: &mut [u8],
+        timeout: Duration,
+    ) -> Result<Option<usize>, SocketError> {
+        let deadline = Instant::now().checked_add(timeout).unwrap_or(Instant::MAX);
+        loop {
             {
                 let mut adapter = self.adapter.adapter.lock().await;
                 if adapter.generation != self.generation {
                     return Err(SocketError::SocketClosed);
                 }
                 if let Some((len, _)) = adapter.udp_receive(self.handle, buffer, false).await? {
-                    return Ok(len);
+                    return Ok(Some(len));
                 }
+            }
+            // Only here: a cut `R0` leaves its reply in the module.
+            if Instant::now() >= deadline {
+                return Ok(None);
             }
         }
     }
@@ -381,6 +408,28 @@ where
         buffer: &mut [u8],
     ) -> Result<(usize, SocketAddr, SocketAddr), Self::Error> {
         loop {
+            if let Some(r) = self.receive_timeout(buffer, Duration::MAX).await? {
+                return Ok(r);
+            }
+        }
+    }
+}
+
+impl<'a, B> EsWifiUdpBound<'a, B>
+where
+    B: Bus + 'a,
+{
+    /// Wait for one datagram for at most `timeout`. `Ok(None)`: no datagram came. Asks at least
+    /// once. It stops only between two asks (about 0.13 s each), so it can end about 0.13 s late,
+    /// or longer when another call holds the adapter. Use it, not `with_timeout`: the future must
+    /// not be dropped.
+    pub async fn receive_timeout(
+        &mut self,
+        buffer: &mut [u8],
+        timeout: Duration,
+    ) -> Result<Option<(usize, SocketAddr, SocketAddr)>, SocketError> {
+        let deadline = Instant::now().checked_add(timeout).unwrap_or(Instant::MAX);
+        loop {
             {
                 let mut adapter = self.adapter.adapter.lock().await;
                 if adapter.generation != self.generation {
@@ -390,8 +439,12 @@ where
                     adapter.udp_receive(self.handle, buffer, true).await?
                 {
                     self.has_received = true;
-                    return Ok((len, any_ip(self.port), sender));
+                    return Ok(Some((len, any_ip(self.port), sender)));
                 }
+            }
+            // Only here: a cut `R0` leaves its reply in the module.
+            if Instant::now() >= deadline {
+                return Ok(None);
             }
         }
     }

@@ -20,6 +20,7 @@ pub trait Bus {
     async fn reset(&mut self);
 
     /// Read the 4 byte prompt that the module sends after a reset. Returns the length.
+    /// Stuffing words are skipped. Returns an error after the ready timeout (`Pins`: `Timeout`).
     async fn read_prompt(&mut self, prompt: &mut [u8]) -> Result<usize, Self::Error>;
 
     /// Wait until the module is ready, then send the parts as one transfer.
@@ -140,6 +141,7 @@ where
 
         self.wait_ready().await?;
         let _cs = CsGuard::new(&mut self.cs).map_err(PinError::Cs)?;
+        let start = Instant::now();
         loop {
             if self.ready.is_low().map_err(PinError::Ready)? || pos >= prompt.len() {
                 break;
@@ -147,6 +149,15 @@ where
 
             let mut chunk = [0x0A, 0x0A];
             Self::transfer(&mut self.spi, &mut chunk).await?;
+
+            // Stuffing after a reset: the module holds READY high with no data yet.
+            if chunk == [NAK, NAK] {
+                if start.elapsed() > self.ready_timeout {
+                    return Err(PinError::Timeout);
+                }
+                yield_now().await;
+                continue;
+            }
 
             // reverse order going from 16 -> 2*8 bits
             if chunk[1] != NAK {
@@ -201,19 +212,7 @@ where
                 if start.elapsed() > self.ready_timeout {
                     return Err(PinError::Timeout);
                 }
-                // The SPI transfer is ready at once on the board, so the loop never gives way: an outer
-                // `with_timeout` never fired, and a hung module held the bus until the ready timeout.
-                let mut yielded = false;
-                core::future::poll_fn(|cx| {
-                    if yielded {
-                        core::task::Poll::Ready(())
-                    } else {
-                        yielded = true;
-                        cx.waker().wake_by_ref();
-                        core::task::Poll::Pending
-                    }
-                })
-                .await;
+                yield_now().await;
                 continue;
             }
             started = true;
@@ -242,6 +241,22 @@ where
         }
         Ok(pos)
     }
+}
+
+/// Give way once. The SPI transfer is ready at once on the board, so a stuffing loop never gives
+/// way: an outer `with_timeout` never fired, and a hung module held the bus until the ready timeout.
+async fn yield_now() {
+    let mut yielded = false;
+    core::future::poll_fn(|cx| {
+        if yielded {
+            core::task::Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            core::task::Poll::Pending
+        }
+    })
+    .await
 }
 
 struct CsGuard<'a, CS: OutputPin + 'a> {
@@ -655,6 +670,39 @@ mod tests {
         let result = block_on(with_timeout(
             Duration::from_millis(50),
             bus.read(&mut response),
+        ));
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn read_prompt_times_out_when_the_module_sends_stuffing_for_ever() {
+        let spi = Spi {
+            stuff: true,
+            ..Spi::default()
+        };
+        let mut bus = Pins::new(spi, Out, Out, Out, Ready(true))
+            .with_ready_timeout(Duration::from_millis(50));
+        let mut prompt = [0u8; 4];
+
+        let result = block_on(bus.read_prompt(&mut prompt));
+
+        assert!(matches!(result, Err(PinError::Timeout)));
+    }
+
+    #[test]
+    fn read_prompt_gives_way_so_that_an_outer_timeout_fires_during_stuffing() {
+        let spi = Spi {
+            stuff: true,
+            ..Spi::default()
+        };
+        let mut bus = Pins::new(spi, Out, Out, Out, Ready(true))
+            .with_ready_timeout(Duration::from_secs(2));
+        let mut prompt = [0u8; 4];
+
+        let result = block_on(with_timeout(
+            Duration::from_millis(50),
+            bus.read_prompt(&mut prompt),
         ));
 
         assert!(result.is_err());

@@ -504,10 +504,8 @@ fn rejoin_asks_run_to_join_again() {
 
     block_on(wifi.rejoin());
 
-    assert!(matches!(
-        wifi.control.try_receive(),
-        Ok(crate::Control::Rejoin)
-    ));
+    assert!(wifi.rejoin_pending.get());
+    assert!(matches!(wifi.control.try_receive(), Ok(crate::Control::Sweep)));
 }
 
 #[test]
@@ -1593,7 +1591,7 @@ fn tls_connect_resets_the_module_when_the_handshake_does_not_answer() {
         block_on(wifi.adapter.lock()).socket_pool.try_open(),
         Some(0)
     );
-    assert!(matches!(wifi.control.try_receive(), Ok(Control::Rejoin)));
+    assert!(wifi.rejoin_pending.get());
     // New calls wait for the join, not for the wedged module.
     assert!(!block_on(wifi.adapter.lock()).joined);
     // A scan waits too: it must not send `F0` to a wedged module.
@@ -2373,13 +2371,12 @@ fn run_sends_the_static_ip_on_every_join() {
     replies.push(JOINED);
     let wifi = EsWifi::new(Mock::default());
     feed(&wifi, &replies);
-    assert!(wifi.control.try_send(Control::Rejoin).is_ok());
-    assert!(wifi.control.try_send(Control::Rejoin).is_ok());
+    // Two calls give one reset: a third reset has no reply in the mock.
+    block_on(wifi.rejoin());
+    block_on(wifi.rejoin());
 
-    // The second Rejoin fails in `start`: the mock has no reply left for MT=1.
-    let result = block_on(wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Static(static_ip())));
-
-    assert!(result.is_err());
+    let run = wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Static(static_ip()));
+    assert!(within(300, run).is_none());
     let sent = wifi_sent(&wifi);
     assert_eq!(sent.iter().filter(|c| c.starts_with("C6=192.168.100.250")).count(), 2);
     assert_eq!(sent.iter().filter(|c| c.starts_with("C0")).count(), 2);
@@ -2859,7 +2856,7 @@ fn mqtt_connect_resets_the_module_when_p6_does_not_answer() {
     assert!(!adapter.started);
     drop(adapter);
     assert!(!wifi.mqtt_owned.get());
-    assert!(matches!(wifi.control.try_receive(), Ok(Control::Rejoin)));
+    assert!(wifi.rejoin_pending.get());
     // A scan waits for the reset too.
     assert!(within(300, wifi.scan()).is_none());
 }
@@ -3011,7 +3008,7 @@ fn publish_resets_the_module_when_the_module_does_not_answer() {
 
     assert!(matches!(result, Err(SocketError::Timeout)));
     assert_eq!(wifi_sent(&wifi).len(), 16);
-    assert!(matches!(wifi.control.try_receive(), Ok(Control::Rejoin)));
+    assert!(wifi.rejoin_pending.get());
     assert!(!block_on(wifi.adapter.lock()).joined);
     assert!(!block_on(wifi.adapter.lock()).started);
     // Until the join, and after it (a new generation), the session is closed.
@@ -3036,7 +3033,7 @@ fn publish_resets_the_module_when_s3_answers_minus_one() {
     let result = block_on(session.publish("es-wifi", b"hello"));
 
     assert!(matches!(result, Err(SocketError::Timeout)));
-    assert!(matches!(wifi.control.try_receive(), Ok(Control::Rejoin)));
+    assert!(wifi.rejoin_pending.get());
 }
 
 #[test]
@@ -3056,7 +3053,7 @@ fn publish_gives_write_error_for_a_bus_error_in_s3_and_the_next_call_resets() {
     let result = block_on(session.publish("es-wifi", b"hello"));
 
     assert!(matches!(result, Err(SocketError::Timeout)));
-    assert!(matches!(wifi.control.try_receive(), Ok(Control::Rejoin)));
+    assert!(wifi.rejoin_pending.get());
 }
 
 #[test]
@@ -3112,7 +3109,7 @@ fn receive_into_resets_the_module_when_r0_does_not_answer() {
     let result = block_on(session.receive_into(&mut [0u8; 16]));
 
     assert!(matches!(result, Err(SocketError::Timeout)));
-    assert!(matches!(wifi.control.try_receive(), Ok(Control::Rejoin)));
+    assert!(wifi.rejoin_pending.get());
     assert!(!block_on(wifi.adapter.lock()).joined);
     let writes = wifi_sent(&wifi).len();
     let result = block_on(session.receive_into(&mut [0u8; 16]));
@@ -3144,7 +3141,7 @@ fn mqtt_connect_resets_the_module_when_an_early_command_does_not_answer() {
     let writes = wifi_sent(&wifi);
     assert_eq!(writes.len(), 4);
     assert!(!writes.iter().any(|w| w.starts_with("P6=")));
-    assert!(matches!(wifi.control.try_receive(), Ok(Control::Rejoin)));
+    assert!(wifi.rejoin_pending.get());
 }
 
 #[test]
@@ -3479,7 +3476,7 @@ fn a_failed_rejoin_is_tried_again_at_the_next_check() {
     feed(&wifi, &join_replies(JOINED));
     feed(&wifi, &join_replies(JOIN_FAILED));
     feed(&wifi, &join_replies(JOINED));
-    assert!(wifi.control.try_send(Control::Rejoin).is_ok());
+    block_on(wifi.rejoin());
 
     let run = wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp);
     assert!(within(300, run).is_none());
@@ -3494,7 +3491,7 @@ fn a_failed_rejoin_returns_the_error_when_the_link_check_is_off() {
     wifi.set_link_check(None);
     feed(&wifi, &join_replies(JOINED));
     feed(&wifi, &join_replies(JOIN_FAILED));
-    assert!(wifi.control.try_send(Control::Rejoin).is_ok());
+    block_on(wifi.rejoin());
 
     let run = wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp);
 
@@ -3518,7 +3515,7 @@ fn a_disconnect_stops_the_join_retries() {
     wifi.set_link_check(Some(Duration::from_millis(100)));
     feed(&wifi, &join_replies(JOINED));
     feed(&wifi, &join_replies(JOIN_FAILED));
-    assert!(wifi.control.try_send(Control::Rejoin).is_ok());
+    block_on(wifi.rejoin());
 
     let result = within(
         400,
@@ -3545,13 +3542,10 @@ fn join_sends_the_join_retries_and_auto_connect() {
     let mut replies = vec![OK, OK, OK, OK, OK, OK, OK, JOINED];
     replies.extend([OK, OK, OK, OK, OK, OK, OK, JOINED]);
     feed(&wifi, &replies);
-    assert!(wifi.control.try_send(Control::Rejoin).is_ok());
-    assert!(wifi.control.try_send(Control::Rejoin).is_ok());
+    block_on(wifi.rejoin());
 
-    // The second Rejoin fails in `start`: the mock has no reply left for MT=1.
-    let result = block_on(wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp));
-
-    assert!(matches!(result, Err(crate::Error::Bus(()))));
+    let run = wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp);
+    assert!(within(300, run).is_none());
     let sent = wifi_sent(&wifi);
     // The join order: CB, CC, then C1.
     let join: Vec<_> = sent.iter().map(String::as_str).collect();
@@ -3786,7 +3780,7 @@ fn rejoin_in_ap_mode_starts_the_ap_again() {
     let wifi = EsWifi::new(Mock::default());
     feed(&wifi, &ap_replies(AD_UP));
     feed(&wifi, &ap_replies(AD_UP));
-    assert!(wifi.control.try_send(Control::Rejoin).is_ok());
+    block_on(wifi.rejoin());
 
     assert!(within(300, wifi.run_ap(AP)).is_none());
 
@@ -3807,4 +3801,142 @@ fn disconnect_in_ap_mode_stops_the_ap() {
     assert!(!driver.joined);
     assert_eq!(driver.generation, 1);
     assert_eq!(sent(&driver), ["AE\r\n"]);
+}
+
+#[test]
+fn wedged_returns_at_once_when_the_channel_is_full() {
+    let wifi = joined_wifi(&[OK; 3]);
+    block_on(wifi.adapter.lock()).started = true;
+    for _ in 0..4 {
+        assert!(wifi.control.try_send(Control::Sweep).is_ok());
+    }
+
+    let result = within(1000, wifi.mqtt_connect(broker(), &mqtt_config()));
+
+    assert!(matches!(result, Some(Err(SocketError::Timeout))));
+    assert!(wifi.rejoin_pending.get());
+}
+
+#[test]
+fn rejoin_with_a_full_channel_returns_and_run_joins_again() {
+    let wifi = EsWifi::new(Mock::default());
+    feed(&wifi, &join_replies(JOINED));
+    feed(&wifi, &join_replies(JOINED));
+    for _ in 0..4 {
+        assert!(wifi.control.try_send(Control::Sweep).is_ok());
+    }
+
+    assert!(within(100, wifi.rejoin()).is_some());
+    let run = wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp);
+    assert!(within(300, run).is_none());
+
+    assert_eq!(count(&wifi, "C0"), 2);
+    assert!(!wifi.rejoin_pending.get());
+}
+
+#[test]
+fn a_pending_close_after_a_wedge_sends_no_command() {
+    let wifi = joined_wifi(&[]);
+    let socket = udp_client(&wifi);
+    wifi.wedged(block_on(wifi.adapter.lock()));
+    drop(socket);
+
+    assert_eq!(within(1000, wifi.close_dropped(0)), Some(true));
+
+    assert_eq!(wifi_sent(&wifi).len(), 6);
+    assert_eq!(wifi.close_pending.get(), 0);
+    assert_eq!(block_on(wifi.adapter.lock()).socket_pool.try_open(), Some(0));
+}
+
+#[test]
+fn a_pending_mqtt_close_after_a_wedge_frees_the_session() {
+    let wifi = joined_wifi(&[]);
+    let session = mqtt_session(&wifi);
+    wifi.wedged(block_on(wifi.adapter.lock()));
+    drop(session);
+
+    assert_eq!(within(1000, wifi.close_dropped(0)), Some(true));
+
+    assert_eq!(wifi_sent(&wifi).len(), 15);
+    assert_eq!(block_on(wifi.adapter.lock()).mqtt, None);
+}
+
+#[test]
+fn a_wedge_in_run_resets_before_the_dropped_session_is_closed() {
+    let wifi = EsWifi::new(Mock::default());
+    feed(&wifi, &join_replies(JOINED));
+
+    let result = within(
+        1000,
+        select(
+            wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp),
+            async {
+                Timer::after(Duration::from_millis(100)).await;
+                let mut session = mqtt_session(&wifi);
+                let server = udp_server(&wifi);
+                // No reply for `P0`: the module is wedged.
+                let result = session.publish("es/out", b"hello").await;
+                assert!(matches!(result, Err(SocketError::Timeout)));
+                // No await between the `Timeout` and this feed: else `run` resets with no replies.
+                feed(&wifi, &join_replies(JOINED));
+                drop(server);
+                drop(session);
+                Timer::after(Duration::from_millis(200)).await;
+            },
+        ),
+    );
+
+    assert!(matches!(result, Some(Either::Second(()))));
+    assert_eq!(block_on(wifi.adapter.lock()).bus.resets, 2);
+    assert_eq!(count(&wifi, "P6=0"), 0);
+    assert_eq!(count(&wifi, "P5=0"), 0);
+    assert_eq!(wifi.close_pending.get(), 0);
+    assert_eq!(block_on(wifi.adapter.lock()).mqtt, None);
+}
+
+#[test]
+fn udp_receive_timeout_asks_once_when_the_time_is_up() {
+    let wifi = joined_wifi(&[]);
+    let mut socket = udp_client(&wifi);
+    feed(&wifi, &[OK, OK, UDP_NO_DATA]);
+
+    let result = block_on(socket.receive_timeout(&mut [0u8; 16], Duration::from_millis(0)));
+
+    assert!(matches!(result, Ok(None)));
+    assert_eq!(wifi_sent(&wifi)[6..], ["P0=0\x0D\x0A", "R1=1460\x0D", "R0\x0D\x0A"]);
+    assert!(block_on(wifi.adapter.lock()).bus.replies.is_empty());
+}
+
+#[test]
+fn udp_receive_timeout_returns_a_datagram() {
+    let wifi = joined_wifi(&[]);
+    let mut socket = udp_client(&wifi);
+    feed(&wifi, &[OK, OK, UDP_NO_DATA, OK, OK, HELLO]);
+
+    let result = within(
+        5000,
+        socket.receive_timeout(&mut [0u8; 16], Duration::from_secs(1)),
+    );
+
+    assert!(matches!(result, Some(Ok(Some(5)))));
+    assert_eq!(count(&wifi, "R0"), 2);
+}
+
+#[test]
+fn bound_receive_timeout_sends_no_status_request_when_nothing_came() {
+    let wifi = joined_wifi(&[]);
+    let mut socket = udp_server(&wifi);
+    feed(&wifi, &[OK, OK, UDP_NO_DATA]);
+
+    let result = block_on(socket.receive_timeout(&mut [0u8; 16], Duration::from_millis(0)));
+
+    assert!(matches!(result, Ok(None)));
+    assert_eq!(count(&wifi, "P?"), 0);
+    // No datagram came, so the socket cannot send yet.
+    let sent = wifi_sent(&wifi).len();
+    let local = "0.0.0.0:8091".parse().unwrap();
+    let remote = "192.168.100.101:50001".parse().unwrap();
+    let result = block_on(socket.send(local, remote, b"hi"));
+    assert!(matches!(result, Err(SocketError::WriteError)));
+    assert_eq!(wifi_sent(&wifi).len(), sent);
 }

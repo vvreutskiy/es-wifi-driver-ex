@@ -273,7 +273,7 @@ where
             adapter.socket_pool.close(handle);
             if matches!(e, SocketError::Timeout) {
                 // The module is wedged and does not answer `P6=0`: reset it.
-                self.wedged(adapter).await;
+                self.wedged(adapter);
             }
             return Err(e);
         }
@@ -328,13 +328,13 @@ where
     }
 
     /// Give `result` back. After a `Timeout`, reset the module first.
-    async fn finish<T>(
+    fn finish<T>(
         &self,
         adapter: LocalMutexGuard<'a, DriverState<B>>,
         result: Result<T, SocketError>,
     ) -> Result<T, SocketError> {
         if matches!(result, Err(SocketError::Timeout)) {
-            self.wifi.wedged(adapter).await;
+            self.wifi.wedged(adapter);
         }
         result
     }
@@ -356,7 +356,7 @@ where
         )
         .await
         .unwrap_or(Err(SocketError::Timeout));
-        self.finish(adapter, result).await
+        self.finish(adapter, result)
     }
 
     /// Ask the module once for a message (about 0.13 s when there is none). `Ok(None)`: no
@@ -372,7 +372,7 @@ where
         let result = with_timeout(MQTT_TIMEOUT, adapter.mqtt_receive(self.handle, buf))
             .await
             .unwrap_or(Err(SocketError::Timeout));
-        self.finish(adapter, result).await
+        self.finish(adapter, result)
     }
 }
 
