@@ -4,7 +4,7 @@ use crate::bus::Bus;
 use crate::error::{JoinError, SocketError};
 use crate::transport::{DriverState, PY_DEFAULT_MS};
 use crate::{
-    AccessPoint, ApConfig, Control, EsWifi, EsWifiMqtt, EsWifiUdpBound, EsWifiUdpSocket, IpConfig,
+    AccessPoint, ApConfig, Control, EsWifi, EsWifiMqtt, EsWifiSocket, EsWifiUdpBound, EsWifiUdpSocket, IpConfig,
     MqttConfig, Security, StaticIp,
 };
 use core::future::Future;
@@ -547,6 +547,41 @@ fn connect_waits_for_the_join_and_sends_nothing_before() {
     ));
     assert!(matches!(result, Either::First(Ok(_))));
     assert_eq!(block_on(wifi.adapter.lock()).bus.writes.len(), 5);
+}
+
+#[test]
+fn connect_waits_when_a_reset_comes_after_the_slot_is_taken() {
+    let connected = b"\r\n[TCP  RC] Connecting to 192.168.100.102\r\nOK\r\n> ";
+    let wifi = joined_wifi(&[]);
+    let handle = block_on(wifi.new_socket()).unwrap();
+    // `rejoin` and `run` reset the module before `connect` takes the lock.
+    block_on(wifi.adapter.lock()).joined = false;
+    let mut socket = EsWifiSocket {
+        handle,
+        adapter: &wifi,
+        control: wifi.control.sender().into(),
+        connect_timeout: Duration::from_secs(60),
+        write_timeout_ms: wifi.write_timeout_ms.get(),
+        server: false,
+    };
+    let remote = "192.168.100.102:8088".parse().unwrap();
+
+    let result = block_on(select(
+        socket.connect(remote),
+        async {
+            Timer::after(Duration::from_millis(300)).await;
+            let mut adapter = wifi.adapter.lock().await;
+            // Not joined: nothing went to the module.
+            assert!(adapter.bus.writes.is_empty());
+            adapter.bus.replies.extend([OK, OK, OK, OK, &connected[..]].iter().map(|r| r.to_vec()));
+            adapter.joined = true;
+            drop(adapter);
+            Timer::after(Duration::from_secs(5)).await;
+        },
+    ));
+
+    assert!(matches!(result, Either::First(Ok(()))));
+    assert_eq!(wifi_sent(&wifi).len(), 5);
 }
 
 // The D0 replies were captured from a B-L475E-IOT01A board (firmware C3.5.2.7), joined.
@@ -3632,7 +3667,10 @@ fn a_connect_that_waits_for_the_lock_across_a_reset_closes_with_p6() {
         wifi.connect("192.168.100.102:8088".parse().unwrap()),
         // `connect` takes the slot and unlocks, and the reset gets the lock before `connect` again.
         async {
-            wifi.adapter.lock().await.start().await.unwrap();
+            let mut adapter = wifi.adapter.lock().await;
+            adapter.start().await.unwrap();
+            // The join after the reset: `connect` waits for it.
+            adapter.joined = true;
         },
     ));
     drop(socket.unwrap());

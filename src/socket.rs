@@ -51,10 +51,16 @@ impl<'a, B> EsWifiSocket<'a, B>
 where
     B: Bus + 'a,
 {
-    async fn connect(&mut self, remote: SocketAddr) -> Result<(), SocketError> {
+    pub(crate) async fn connect(&mut self, remote: SocketAddr) -> Result<(), SocketError> {
         let timeout = Instant::now() + self.connect_timeout;
         while Instant::now() < timeout {
             let mut adapter = self.adapter.adapter.lock().await;
+            // A reset came between `new_socket` and this lock: wait for the join again.
+            if !adapter.joined {
+                drop(adapter);
+                Timer::after(Duration::from_millis(100)).await;
+                continue;
+            }
 
             if adapter.is_connected(self.handle)? {
                 adapter.close(self.handle).await?;
