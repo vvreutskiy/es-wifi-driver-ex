@@ -15,7 +15,7 @@ use embassy_time::{Duration, Instant, Timer, with_timeout};
 use core::net::{IpAddr, SocketAddr, SocketAddrV4};
 use embedded_io_async::{Read, Write};
 use embedded_nal_async::{AddrType, ConnectedUdp, Dns, TcpConnect, UdpStack, UnconnectedUdp};
-use es_wifi_driver::*;
+use es_wifi_driver_ex::*;
 use static_cell::StaticCell;
 
 use defmt_rtt as _;

@@ -17,7 +17,7 @@ use embedded_nal_async::{AddrType, Dns};
 
 
 
-use es_wifi_driver::*;
+use es_wifi_driver_ex::*;
 use static_cell::StaticCell;
 
 use defmt_rtt as _;

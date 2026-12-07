@@ -37,7 +37,7 @@ pub(crate) enum JoinResponse {
     JoinError,
 }
 
-// [JOIN   ] drogue,192.168.1.174,0,0
+// [JOIN   ] my-ssid,192.168.1.174,0,0
 fn join(i: &[u8]) -> IResult<&[u8], JoinResponse> {
     let (i, _) = tag(&b"[JOIN   ] "[..]).parse(i)?;
     let (i, line) = take_until(&b"\r\n"[..]).parse(i)?;
@@ -52,7 +52,7 @@ fn join(i: &[u8]) -> IResult<&[u8], JoinResponse> {
     Ok((i, JoinResponse::Ok(IpAddr::V4(ip))))
 }
 
-// [JOIN   ] drogue
+// [JOIN   ] my-ssid
 // [JOIN   ] Failed
 fn join_error(i: &[u8]) -> IResult<&[u8], JoinResponse> {
     let (i, _) = skip_to_error(i)?;
