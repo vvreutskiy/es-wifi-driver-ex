@@ -83,6 +83,22 @@ where
         }
     }
 
+    /// Start the access point. The key is not logged: `at` logs only the command name.
+    pub(crate) async fn start_ap(&mut self, c: &crate::ApConfig<'_>) -> Result<(), JoinError> {
+        // Else the DHCP message of a new station comes in front of the next reply (board).
+        self.at_ok(command!(8, "MS=1"), JoinError::Unknown).await?;
+        self.at_ok(command!(40, "AS=0,{}", c.ssid), JoinError::InvalidSsid).await?;
+        self.at_ok(command!(8, "A1=3"), JoinError::Unknown).await?;
+        self.at_ok(command!(40, "A2={}", c.key), JoinError::InvalidPassword).await?;
+        self.at_ok(command!(8, "AC={}", c.channel), JoinError::Unknown).await?;
+        let mut response = [0u8; 256]; // 159 bytes on the board
+        let reply = self.at(command!(4, "AD"), &mut response, JoinError::Unknown).await?;
+        // Not `command_ok`: the SSID in the reply can contain "ERROR".
+        let up = reply.ends_with(b"\r\nOK\r\n> ")
+            && reply.windows(24).any(|w| w == b"[JOIN   ] !DIRECTCONNECT");
+        if up { Ok(()) } else { Err(JoinError::UnableToAssociate) }
+    }
+
     pub(crate) async fn link_up(&mut self) -> Result<bool, SocketError> {
         let err = SocketError::ReadError;
         let mut response = [0u8; 32];
@@ -174,6 +190,7 @@ where
         // A deliberate leave stops the join retries of `run`.
         self.join_failed = false;
         self.generation = self.generation.wrapping_add(1);
-        self.at_ok(command!(4, "CD"), SocketError::CloseError).await
+        let cmd = if self.ap { command!(4, "AE") } else { command!(4, "CD") };
+        self.at_ok(cmd, SocketError::CloseError).await
     }
 }

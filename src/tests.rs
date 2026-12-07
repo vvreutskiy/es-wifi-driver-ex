@@ -4,7 +4,7 @@ use crate::bus::Bus;
 use crate::error::{JoinError, SocketError};
 use crate::transport::{DriverState, PY_DEFAULT_MS};
 use crate::{
-    AccessPoint, Control, EsWifi, EsWifiMqtt, EsWifiUdpBound, EsWifiUdpSocket, IpConfig,
+    AccessPoint, ApConfig, Control, EsWifi, EsWifiMqtt, EsWifiUdpBound, EsWifiUdpSocket, IpConfig,
     MqttConfig, Security, StaticIp,
 };
 use core::future::Future;
@@ -80,6 +80,7 @@ fn sent(driver: &DriverState<Mock>) -> Vec<String> {
 fn start_resets_the_module_and_turns_off_verbose_mode() {
     let mut driver = driver(&[OK]);
     driver.joined = true;
+    driver.ap = true;
     driver.udp_ports[1] = 8089;
 
     block_on(driver.start()).unwrap();
@@ -87,6 +88,7 @@ fn start_resets_the_module_and_turns_off_verbose_mode() {
 
     assert_eq!(driver.bus.resets, 1);
     assert!(!driver.joined);
+    assert!(!driver.ap);
     assert!(driver.started);
     assert_eq!(driver.generation, 1);
     // An odd command is padded with a newline.
@@ -3654,4 +3656,145 @@ fn a_disconnect_between_start_and_join_is_not_undone() {
     assert!(disconnected.is_ok());
     assert!(!block_on(wifi.adapter.lock()).joined);
     assert_eq!(count(&wifi, "C0"), 0);
+}
+
+// The AD reply was captured from a B-L475E-IOT01A board (firmware C3.5.2.7).
+const AD_UP: &[u8] = b"\r\n[AP     ] SSID: es-ap  MAC: C4:7F:51:8D:17:83,6,192.168.10.1,255.255.255.0\r\n[WEB SVR] CSO Server started\r\n[JOIN   ] !DIRECTCONNECT,192.168.10.1\r\nOK\r\n> ";
+const AP: ApConfig = ApConfig { ssid: "es-ap", key: "testkey1", channel: 6 };
+
+/// The replies of one AP start: `MT`, `MS`, `AS`, `A1`, `A2`, `AC`, then `AD`.
+fn ap_replies(last: &'static [u8]) -> [&'static [u8]; 7] {
+    [OK, OK, OK, OK, OK, OK, last]
+}
+
+#[test]
+fn run_ap_starts_the_access_point() {
+    let wifi = EsWifi::new(Mock::default());
+    feed(&wifi, &ap_replies(AD_UP));
+
+    assert!(within(200, wifi.run_ap(AP)).is_none());
+
+    assert_eq!(
+        wifi_sent(&wifi),
+        ["MT=1\r\n", "MS=1\r\n", "AS=0,es-ap\r\n", "A1=3\r\n", "A2=testkey1\r", "AC=6\r\n", "AD\r\n"]
+    );
+    let adapter = block_on(wifi.adapter.lock());
+    assert!(adapter.joined);
+    assert!(adapter.ap);
+}
+
+#[test]
+fn run_ap_takes_an_ssid_with_error_in_it() {
+    let wifi = EsWifi::new(Mock::default());
+    let up: &[u8] = b"\r\n[AP     ] SSID: ERROR  MAC: C4:7F:51:8D:17:83,6,192.168.10.1,255.255.255.0\r\n[WEB SVR] CSO Server started\r\n[JOIN   ] !DIRECTCONNECT,192.168.10.1\r\nOK\r\n> ";
+    feed(&wifi, &ap_replies(up));
+
+    assert!(within(200, wifi.run_ap(ApConfig { ssid: "ERROR", ..AP })).is_none());
+
+    assert!(block_on(wifi.adapter.lock()).joined);
+}
+
+#[test]
+fn run_ap_takes_the_longest_ssid_and_key() {
+    for n in [31, 32] {
+        let (ssid, key) = ("s".repeat(n), "k".repeat(n));
+        let wifi = EsWifi::new(Mock::default());
+        feed(&wifi, &ap_replies(AD_UP));
+
+        assert!(within(200, wifi.run_ap(ApConfig { ssid: &ssid, key: &key, channel: 13 })).is_none());
+
+        // An odd command is padded with a newline: 31 bytes give one, 32 do not.
+        let pad = if n % 2 == 0 { "" } else { "\n" };
+        let sent = wifi_sent(&wifi);
+        assert_eq!(sent[2], format!("AS=0,{ssid}\r{pad}"));
+        assert_eq!(sent[4], format!("A2={key}\r{pad}"));
+        assert_eq!(sent[5], "AC=13\r");
+    }
+}
+
+#[test]
+fn run_ap_rejects_a_bad_config_and_sends_nothing() {
+    let long = "x".repeat(33);
+    let configs = [
+        ApConfig { ssid: "", ..AP },
+        ApConfig { ssid: &long, ..AP },
+        ApConfig { ssid: "a\rb", ..AP },
+        ApConfig { ssid: "a,b", ..AP },
+        ApConfig { ssid: "caf\u{e9}", ..AP },
+        ApConfig { key: "abcdefg", ..AP },
+        ApConfig { key: &long, ..AP },
+        ApConfig { key: "abcdefg\n", ..AP },
+        ApConfig { key: "abcd,efgh", ..AP },
+        ApConfig { key: "abcdefg\u{e9}", ..AP },
+        ApConfig { channel: 0, ..AP },
+        ApConfig { channel: 14, ..AP },
+    ];
+    for config in configs {
+        let wifi = EsWifi::new(Mock::default());
+
+        let result = block_on(wifi.run_ap(config));
+
+        assert!(matches!(result, Err(crate::Error::Join(JoinError::InvalidApConfig))));
+        let adapter = block_on(wifi.adapter.lock());
+        assert!(adapter.bus.writes.is_empty());
+        assert_eq!(adapter.bus.resets, 0);
+    }
+}
+
+#[test]
+fn run_ap_fails_when_ad_does_not_start_the_ap() {
+    let failed: [&[u8]; 3] = [
+        OK,
+        ERROR,
+        // The SSID can contain "ERROR", so `command_ok` is not the check: the end of the reply is.
+        b"\r\n[JOIN   ] !DIRECTCONNECT,192.168.10.1\r\nERROR\r\n> ",
+    ];
+    for last in failed {
+        let wifi = EsWifi::new(Mock::default());
+        feed(&wifi, &ap_replies(last));
+
+        let result = block_on(wifi.run_ap(AP));
+
+        assert!(matches!(result, Err(crate::Error::Join(JoinError::UnableToAssociate))));
+    }
+}
+
+#[test]
+fn link_check_sends_no_cs_in_ap_mode() {
+    let wifi = EsWifi::new(Mock::default());
+    wifi.set_link_check(Some(Duration::from_millis(50)));
+    feed(&wifi, &ap_replies(AD_UP));
+
+    assert!(within(300, wifi.run_ap(AP)).is_none());
+
+    assert_eq!(count(&wifi, "CS"), 0);
+    assert_eq!(block_on(wifi.adapter.lock()).bus.resets, 1);
+}
+
+#[test]
+fn rejoin_in_ap_mode_starts_the_ap_again() {
+    let wifi = EsWifi::new(Mock::default());
+    feed(&wifi, &ap_replies(AD_UP));
+    feed(&wifi, &ap_replies(AD_UP));
+    assert!(wifi.control.try_send(Control::Rejoin).is_ok());
+
+    assert!(within(300, wifi.run_ap(AP)).is_none());
+
+    assert_eq!(count(&wifi, "AD"), 2);
+    assert_eq!(count(&wifi, "C0"), 0);
+    assert_eq!(count(&wifi, "CB"), 0);
+    assert_eq!(block_on(wifi.adapter.lock()).bus.resets, 2);
+}
+
+#[test]
+fn disconnect_in_ap_mode_stops_the_ap() {
+    let mut driver = driver(&[b"\r\n\r\nOK\r\n> "]);
+    driver.ap = true;
+    driver.joined = true;
+
+    block_on(driver.disconnect()).unwrap();
+
+    assert!(!driver.joined);
+    assert_eq!(driver.generation, 1);
+    assert_eq!(sent(&driver), ["AE\r\n"]);
 }

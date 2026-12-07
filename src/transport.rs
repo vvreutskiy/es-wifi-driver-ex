@@ -43,6 +43,8 @@ pub(crate) struct DriverState<B: Bus> {
     pub(crate) auto_connect: bool,
     /// The last join failed, and no join or `disconnect` came after it.
     pub(crate) join_failed: bool,
+    /// The module runs the access point (`run_ap`), not a station.
+    pub(crate) ap: bool,
 }
 
 impl<B: Bus> DriverState<B> {
@@ -60,6 +62,7 @@ impl<B: Bus> DriverState<B> {
             join_retries: JOIN_RETRIES_DEFAULT,
             auto_connect: false,
             join_failed: false,
+            ap: false,
         }
     }
 
@@ -68,6 +71,7 @@ impl<B: Bus> DriverState<B> {
         // A reset drops the Wi-Fi connection and every listening socket.
         self.joined = false;
         self.started = false;
+        self.ap = false;
         self.generation = self.generation.wrapping_add(1);
         self.udp_ports = [0; 4];
         self.stale = self.socket_pool.in_use();

@@ -6,7 +6,7 @@ Missing compared with the ST `es_wifi.c` driver and the IWIN command reference.
 Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 
 - TLS: real client certificates for mutual TLS (works on the board with the dummy RSA pair).
-- Access point mode: `A0`–`A2`.
+- Access point: open, WPA and WPA+WPA2 security; station list (`AR`); STA and AP at the same time.
 - MQTT: TLS, will, retain, QoS 1 and 2 for the subscribe, the topic of a received message, and a blocking receive.
 - Over-the-air update.
 
@@ -14,7 +14,7 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 
 ### Other issues
 - The join reply parser (`take_until(",")` in src/parser.rs) fails on an SSID with a comma. This is a guess: not checked.
-- The `C2` command string (the password) in `join` is on the stack and is not cleared.
+- The `C2` command string (the password) in `join` and the `A2` command string (the AP key) in `start_ap` are on the stack and are not cleared.
 - A panic ends in a HardFault in `__aeabi_memclr8` after the panic message. Not investigated.
 - The Wi-Fi join often failed 2 or 3 times before it worked. A failed join takes about 20 s with `CB=2` (board: 6 to 10 s per try). The read path fixes of 2026-12-06 (stuffing, ready pin wait) may have removed this: the last 4 board runs joined at the first try. Counted with commit 49ed487 (2026-12-06): 3 failures in 12 starts, in 2 of the starts, always `Join(UnableToAssociate)`, 8 to 17 s each; the joins took 3.5 to 17.6 s. So the stuffing fix did not remove it. No count on the old commit. With commit 40c8fab (2026-12-07): the first join after a reset failed in 5 of 11 joins (12 to 17 s, then the next try worked). The cause can be the access point.
 - UDP `receive_into` has no timeout and its future must not be dropped. Add a receive with a timeout that ends between two `R0` commands.
@@ -42,6 +42,7 @@ Not checked: reply formats, and which commands firmware C3.5.2.5 accepts.
 - MQTT: the recovery after a broker failure is not reliable (re-check of commit 6d9b66d, 2026-12-06). After a broker restart, a publish gave `WriteError` after 1.7 s in 1 of 3 runs, with no reset; the drop then hung on 2 close timeouts and the next `mqtt_connect` gave `Timeout` after 34 s (2 resets). With a TCP echo loop, the echo stopped for 60 to 76 s, the MQTT `Timeout` came after 69 s (the 10 s timer starts after the adapter lock), and 1 of 2 runs did not recover in 150 s. A wrong password gave `ConnectError` after 12 s with no reset in 1 of 2 runs. A possible fix (not done, by decision): reset the module after every module-side error of `S3`, `R0` and `P6=1` in an MQTT session. First capture the raw replies after a broker restart.
 
 ### Verify on hardware
+- Access point, checked on the board with `run_ap` (2026-12-07): see README. Not checked: 2 or more stations and the `AT` limit (default 4); an open AP; channels other than 6 and `AC=0`; lease expiry (`AL`); STA and AP at the same time beyond the one spike check (same channel 6); a server on port 80; keys longer than 15 bytes with `run_ap` (the raw spike joined with 32).
 - MQTT, checked on the board (2026-12-06, firmware C3.5.2.7, commit 1f7074b with temporary test code, and the fix of this commit):
   - V1 connect: 3.1 s, CONNECT and SUBSCRIBE `es/in`, publish and receive in order, a second connect gives `OpenError`, a drop sends UNSUBSCRIBE and DISCONNECT, a TCP echo after it (90 ms). It passed only with the old empty `PM=1,<i>,` skipped (it subscribed to the topic `2`): fixed here.
   - V2 login: CONNACK 0, publish and receive work. V3 wrong password: CONNACK 5, `Timeout` after 10.0 s, a reset, a TCP echo 3.5 s later.

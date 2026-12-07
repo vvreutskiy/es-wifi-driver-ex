@@ -141,10 +141,25 @@ async fn network_task(adapter: &'static WifiAdapter) {
                 })
             }
         };
-        if let Err(e) = adapter
-            .run(env!("WIFI_SSID"), env!("WIFI_PSK"), security, ip_config)
-            .await
-        {
+        // With AP_SSID the board is an access point (WPA2) at 192.168.10.1. The station values
+        // above are then not used, but the build still needs WIFI_SSID and WIFI_PSK.
+        let result = match option_env!("AP_SSID").filter(|s| !s.is_empty()) {
+            Some(ssid) => {
+                adapter
+                    .run_ap(ApConfig {
+                        ssid,
+                        key: option_env!("AP_KEY").expect("AP_KEY"),
+                        channel: option_env!("AP_CHANNEL").unwrap_or("6").parse().expect("AP_CHANNEL"),
+                    })
+                    .await
+            }
+            None => {
+                adapter
+                    .run(env!("WIFI_SSID"), env!("WIFI_PSK"), security, ip_config)
+                    .await
+            }
+        };
+        if let Err(e) = result {
             warn!("The driver stopped: {:?}", defmt::Debug2Format(&e));
         }
         Timer::after(Duration::from_secs(1)).await;

@@ -46,6 +46,8 @@ pub enum JoinError {
     /// The static IP settings are not valid, or the module rejected an IP setting (commands `C4`, `C6` to `CA`),
     /// or the bus failed on these commands
     InvalidIpConfig,
+    /// The `ApConfig` is not valid (SSID, key or channel). The driver sends nothing.
+    InvalidApConfig,
 }
 
 /// Error type for driver

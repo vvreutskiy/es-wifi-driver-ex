@@ -120,7 +120,8 @@ where
     /// module says "not connected", `run` resets the module and joins again, and all sockets end.
     /// When that join fails, `run` does not return: it tries again at the next check. With
     /// `None`, a failed join returns the error from `run`. There is no check after
-    /// [`EsWifi::disconnect`], and a short interval sends `CS` all the time. Call it before `run`.
+    /// [`EsWifi::disconnect`], and a short interval sends `CS` all the time. In AP mode, `run_ap`
+    /// sends no `CS`: only a failed start is tried again. Call it before `run`.
     pub fn set_link_check(&self, interval: Option<Duration>) {
         self.link_check.set(interval);
     }
@@ -155,6 +156,7 @@ where
         }
     }
 
+    #[cfg(test)]
     pub(crate) async fn reset(
         &self,
         ssid: &str,
@@ -162,9 +164,15 @@ where
         security: Security,
         ip_config: IpConfig,
     ) -> Result<(), Error<B::Error>> {
+        self.reset_mode(Mode::Sta { ssid, psk, security, ip_config }).await
+    }
+
+    async fn reset_mode(&self, mode: Mode<'_>) -> Result<(), Error<B::Error>> {
         let generation = {
             let mut adapter = self.adapter.lock().await;
             adapter.start().await.map_err(Error::Bus)?;
+            // Set here, not in `start_ap`: a `disconnect` between the locks must send `AE`.
+            adapter.ap = matches!(mode, Mode::Ap(_));
             adapter.generation
         };
         // Two locks, not one: a scan that waits during `start` runs before the join.
@@ -176,7 +184,12 @@ where
         adapter.join_retries = self.join_retries.get();
         adapter.auto_connect = self.auto_connect.get();
         debug!("Joining Wi-Fi network...");
-        let result = adapter.join(ssid, psk, security, ip_config).await;
+        let result = match mode {
+            Mode::Sta { ssid, psk, security, ip_config } => {
+                adapter.join(ssid, psk, security, ip_config).await.map(drop)
+            }
+            Mode::Ap(config) => adapter.start_ap(&config).await,
+        };
         adapter.join_failed = result.is_err();
         result.map_err(Error::Join)?;
         debug!("Wi-Fi network joined");
@@ -341,7 +354,9 @@ where
         }
     }
 
-    /// Leave the Wi-Fi network (command `CD`). Returns `CloseError` when the command fails.
+    /// Leave the Wi-Fi network (command `CD`), or in AP mode stop the access point (command `AE`,
+    /// about 0.3 s). Returns `CloseError` when the command fails. In AP mode, stations and clients
+    /// get no message. A station shows "connected" for about 30 s.
     /// The link check and the join retries of `run` stop until [`EsWifi::rejoin`].
     ///
     /// Listeners return `AcceptError` after this call, and `listen` waits until the network
@@ -353,8 +368,9 @@ where
 
     /// Ask `run` to reset the module and join the network again, for example after
     /// [`EsWifi::disconnect`] or a lost link. Returns before the join is done: `listen` waits
-    /// for it. When the join fails, `run` returns the error, but only when the link check is off:
-    /// else it tries again at the next check (see [`EsWifi::set_link_check`]).
+    /// for it. In AP mode, `run_ap` starts the access point again. When the join fails, `run`
+    /// returns the error, but only when the link check is off: else it tries again at the next
+    /// check (see [`EsWifi::set_link_check`]).
     pub async fn rejoin(&self) {
         self.control.send(Control::Rejoin).await;
     }
@@ -383,7 +399,35 @@ where
                 return Err(Error::Join(JoinError::InvalidIpConfig));
             }
         }
-        self.reset(ssid, psk, security, ip_config).await?;
+        self.run_mode(Mode::Sta { ssid, psk, security, ip_config }).await
+    }
+
+    /// Reset the module, start a WPA2 access point (commands `MS`, `AS`, `A1`, `A2`, `AC`, `AD`),
+    /// and run the driver. The same rules as [`EsWifi::run`]: it returns when the first start
+    /// fails or the bus fails, and a later failed start does not return when the link check is on.
+    /// An invalid [`ApConfig`] gives `Join(InvalidApConfig)`, and the driver sends nothing to the
+    /// module. The module is then not reset: `scan`, `mac` and `network_info` wait. The driver
+    /// never sends a command that writes to the flash, and never logs the key.
+    ///
+    /// After the start, the sockets work as in station mode: the module is at 192.168.10.1, and
+    /// the first station gets 192.168.10.100. `dns` returns `DnsError` and `utc_time` returns
+    /// `None` (not checked). [`EsWifi::link_up`] returns `Ok(false)`, and the link check sends no `CS`. The
+    /// driver does not report stations. [`EsWifi::disconnect`] sends `AE`: stations and clients
+    /// get no message. [`EsWifi::rejoin`], a wedge and 3 failed closes reset the module and start
+    /// the access point again: all stations must join again.
+    ///
+    /// To change to station mode, drop this future when no close is pending, then call
+    /// [`EsWifi::run`]. Do not call `run` and `run_ap` at the same time. Do not drop the future
+    /// in the middle of a close: it leaks the socket slot.
+    pub async fn run_ap(&self, config: ApConfig<'_>) -> Result<(), Error<B::Error>> {
+        if !config.valid() {
+            return Err(Error::Join(JoinError::InvalidApConfig));
+        }
+        self.run_mode(Mode::Ap(config)).await
+    }
+
+    async fn run_mode(&self, mode: Mode<'_>) -> Result<(), Error<B::Error>> {
+        self.reset_mode(mode).await?;
         let mut last_check = Instant::now();
         loop {
             // A wake is lost when the channel is full, but the bits stay. Every wake sweeps them all.
@@ -397,7 +441,7 @@ where
                 }
                 if !self.close_dropped(id).await {
                     // Resetting adapter to get it out of the bad state.
-                    self.try_join(ssid, psk, security, ip_config, &mut last_check).await?;
+                    self.try_join(mode, &mut last_check).await?;
                 }
             }
             // A deadline, not a timeout: a sweep wake must not push the check back. `None`: no check.
@@ -407,14 +451,14 @@ where
             };
             match woke {
                 Some(Control::Rejoin) => {
-                    self.try_join(ssid, psk, security, ip_config, &mut last_check).await?;
+                    self.try_join(mode, &mut last_check).await?;
                 }
                 Some(Control::Sweep) => {}
                 None => {
                     let lost = self.link_lost().await;
                     last_check = Instant::now();
                     if lost {
-                        self.try_join(ssid, psk, security, ip_config, &mut last_check).await?;
+                        self.try_join(mode, &mut last_check).await?;
                     }
                 }
             }
@@ -425,13 +469,10 @@ where
     /// at the next check. `last_check` restarts, so the interval counts from the end of the join.
     async fn try_join(
         &self,
-        ssid: &str,
-        psk: &str,
-        security: Security,
-        ip_config: IpConfig,
+        mode: Mode<'_>,
         last_check: &mut Instant,
     ) -> Result<(), Error<B::Error>> {
-        let result = match self.reset(ssid, psk, security, ip_config).await {
+        let result = match self.reset_mode(mode).await {
             Err(Error::Join(e)) if self.link_check.get().is_some() => {
                 warn!("Join failed: {:?}", e);
                 Ok(())
@@ -446,8 +487,12 @@ where
     async fn link_lost(&self) -> bool {
         let mut adapter = self.adapter.lock().await;
         // `CS` only after a join: not after `disconnect` (joined is false) or `wedged` (started is false).
+        // No `CS` in AP mode: it is 0 when only the access point is on, so it would reset the module.
         adapter.join_failed
-            || (adapter.joined && adapter.started && matches!(adapter.link_up().await, Ok(false)))
+            || (adapter.joined
+                && adapter.started
+                && !adapter.ap
+                && matches!(adapter.link_up().await, Ok(false)))
     }
 
     /// Close the dropped client on socket `id`, with 3 tries. Returns `false` when all failed.
@@ -601,6 +646,36 @@ pub enum IpConfig {
     Dhcp,
     /// Fixed addresses (`C4=0`).
     Static(StaticIp),
+}
+
+/// The settings of the access point of [`EsWifi::run_ap`]. WPA2 only. It has no `Debug`: it holds
+/// the key.
+///
+/// The module takes only printable ASCII. A comma gives an error in the SSID and ends the key, so
+/// `valid` rejects a comma.
+#[derive(Clone, Copy)]
+pub struct ApConfig<'a> {
+    /// 1 to 32 bytes, printable ASCII, no comma.
+    pub ssid: &'a str,
+    /// The WPA2 key, 8 to 32 bytes, printable ASCII, no comma.
+    pub key: &'a str,
+    /// 1 to 13. The station joins on this channel.
+    pub channel: u8,
+}
+
+impl ApConfig<'_> {
+    fn valid(&self) -> bool {
+        let text = |s: &str, len: core::ops::RangeInclusive<usize>| {
+            len.contains(&s.len()) && s.bytes().all(|b| (0x20..0x7f).contains(&b) && b != b',')
+        };
+        text(self.ssid, 1..=32) && text(self.key, 8..=32) && (1..=13).contains(&self.channel)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Mode<'a> {
+    Sta { ssid: &'a str, psk: &'a str, security: Security, ip_config: IpConfig },
+    Ap(ApConfig<'a>),
 }
 
 /// Fixed IPv4 settings. No address can be 0.0.0.0 or 255.255.255.255: `run` then returns

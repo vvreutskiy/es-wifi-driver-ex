@@ -25,6 +25,7 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 * UTC time: `EsWifi::utc_time` (command `GT`), in seconds since 1970
 * MAC address and IP settings: `EsWifi::mac` (command `Z5`) and `EsWifi::network_info` (command `C?`). Both work before the join
 * Static IP and DNS: the `ip_config` parameter of `EsWifi::run` (commands `C4`, `C6` to `CA`)
+* Access point mode: `EsWifi::run_ap` (commands `MS`, `AS`, `A1`, `A2`, `AC`, `AD`), WPA2 only (see Access point mode)
 * Logging with `defmt` or `log` (feature `defmt` or `log`; use one of them)
 * Full async support, based on `embassy` libraries
 
@@ -45,6 +46,24 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 * `set_auto_connect` sends `CC=2` at each join, after `CB` and before `C1`. The values of the module are: 0 off, 1 join at power-up and reset (needs `Z1`, so nothing in RAM: not used), 2 auto-reconnect, 3 both. `CC` is in RAM only, and a reset clears it. The driver never sends `Z1`.
 * Checked on the board: `CC=2` does not make the module join again after `CD`, the driver join after it works, and there is no double join. A real loss of the access point is not checked. If the module joins again before the next link check, `CS` says connected and the driver does nothing: the old sockets work when the IP address is the same, and fail when it is not. Drop sockets on errors.
 * A TCP socket stays in the module after `CD` and a new join with the same IP address, but the driver treats all sockets as ended.
+
+## Access point mode
+
+`EsWifi::run_ap(ApConfig { ssid, key, channel })` is like `run`, but the module is an access point. Checked on the board (firmware C3.5.2.7, one station, WPA2, channel 6): the start, 10 TCP echoes, a second client in the queue, 70 s with the link check, `disconnect`, `rejoin`, and the change to station mode.
+
+* The module has the IP address 192.168.10.1/24. The first station gets 192.168.10.100 by DHCP.
+* All settings are in RAM only. The driver sends them at each start and never sends `Z1`. It sends no command that writes flash.
+* TCP server, TCP client, UDP server and UDP client work with the same calls as in station mode.
+* A station joins in 3 to 20 s.
+* `disconnect` sends `AE` (about 280 ms). A station and a client get no message: a station shows "connected" for about 30 s. After `AE`, a live server keeps its client in the module. `rejoin` resets the module and starts the access point again.
+* The link check sends no `CS` in AP mode, because `CS` is 0 when only the access point is on. `link_up` gives `Ok(false)`.
+* A wedge, a `rejoin` and 3 failed closes reset the module and start the access point again. Every station must join again.
+* `dns` returns `DnsError`. `utc_time` has no time (not checked). `network_info` shows the SSID `!DIRECTCONNECT` and 192.168.10.1. `scan` works (about 2.6 s).
+* To change to station mode, drop the `run_ap` future when no close is pending, then call `run`. `run` resets the module first.
+* The driver sends `MS=1`, so the module sends no station join message. The driver does not report stations. `AR` gives the connected stations, and `AA` is only the DHCP list.
+* `[TCP SVR] Accepted` messages come as before.
+* Limits: WPA2 only. The SSID is 1 to 32 bytes. The key is 8 to 32 bytes. The channel is 1 to 13. Only printable ASCII, and no comma: the module drops non-ASCII bytes of the SSID, gives an error for a comma in the SSID, and cuts a key at a comma without an error. `run_ap` returns `Join(InvalidApConfig)` for another value, and sends nothing.
+* `A?` shows the key in plain text. The driver never sends `A?`, and never logs the key. `ApConfig` has no `Debug`. The `A2` command string is on the stack and is not cleared, like the `C2` string.
 
 ## Scan and ping
 
@@ -128,4 +147,4 @@ Checked on the board (firmware C3.5.2.7):
 For the B-L475E-IOT01A board:
 
 * [examples/stm32l4-discovery-kit](examples/stm32l4-discovery-kit): a TCP client that sends a message and expects an echo. With `UDP_PORT` it also does a UDP echo check. With `MQTT_HOST` it also does an MQTT check.
-* [examples/stm32l4-discovery-kit-server](examples/stm32l4-discovery-kit-server): a TCP echo server.
+* [examples/stm32l4-discovery-kit-server](examples/stm32l4-discovery-kit-server): a TCP echo server. With `AP_SSID` it is an access point.
