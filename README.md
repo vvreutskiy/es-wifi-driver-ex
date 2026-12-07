@@ -14,7 +14,7 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 * Implements `embedded-io-async` traits
 * TCP server: `EsWifi::listen` and `EsWifiListener::accept`, one client at a time. Up to 6 other clients wait in a queue. Several clients on one port at the same time are not possible (see Server limits)
 * DNS lookup, IPv4 only: `embedded_nal_async::Dns` (command `D0`)
-* UDP, IPv4 only: `embedded_nal_async::UdpStack`, with connected and bound sockets and datagrams of 1 to 1460 bytes. Use `UdpStack::connect(&network, ..)`: `network.connect(..)` is TCP. `receive_timeout` waits at most a given time and returns `Ok(None)` when no datagram came in that time; it ends between two asks of about 0.13 s. Do not use `with_timeout` around a receive
+* UDP, IPv4 only: `embedded_nal_async::UdpStack`, with connected and bound sockets and datagrams of 1 to 1460 bytes. Use `UdpStack::connect(&network, ..)`: `network.connect(..)` is TCP. `receive_timeout` waits at most a given time and returns `Ok(None)` when no datagram came in that time; it ends between two asks of about 0.13 s. Do not use `with_timeout` around a receive. A dropped client keeps its port until `run` has closed it: a new client to the same remote port directly after the drop gets `ConnectError` (about 1 ms, board), so retry after a short wait
 * TLS client, IPv4 only: `EsWifi::set_tls_credentials` and `EsWifi::tls_connect`. The module checks the server against one CA (see TLS limits). `EsWifi::tls_connect_insecure` does not check the server
 * MQTT client over plain TCP: `EsWifi::mqtt_connect`, `EsWifiMqtt::publish` and `EsWifiMqtt::receive_into` (command `PM`), with a login and up to 3 topics (see MQTT)
 * Link status, signal strength and disconnect: `EsWifi::link_up`, `EsWifi::rssi`, `EsWifi::disconnect` and `EsWifi::rejoin`. `run` checks the link by itself every 30 s (`EsWifi::set_link_check`). Poll `link_up` and call `rejoin` only when the check is off: with it on, that can give two resets. `rejoin` returns at once; two calls before the reset give one reset
@@ -27,7 +27,7 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 * MAC address and IP settings: `EsWifi::mac` (command `Z5`) and `EsWifi::network_info` (command `C?`). Both work before the join
 * Static IP and DNS: the `ip_config` parameter of `EsWifi::run` (commands `C4`, `C6` to `CA`)
 * Access point mode: `EsWifi::run_ap` (commands `MS`, `AS`, `A1`, `A2`, `AC`, `AD`), WPA2 only (see Access point mode)
-* End of stream: `read` returns `Ok(0)` after the peer closed (FIN), once all data is read. After an RST, `read` returns `Ok(0)` once a write has failed with `SocketClosed` (board, 3 of 3). When `write` came first after a FIN, that write works and only the next write fails (board). An RST with no write after it cannot be seen: the module gives an empty reply until `P6=0` (`PK` does not help, board). Use a read timeout in the app. Drop the socket after `Ok(0)` (checked on a TCP client)
+* End of stream: `read` returns `Ok(0)` after the peer closed (FIN), once all data is read. After an RST, `read` returns `Ok(0)` once a write has failed with `SocketClosed` (board, 3 of 3). When `write` came first after a FIN, that write works and only the next write fails (board). An RST with no write after it cannot be seen: the module gives an empty reply until `P6=0` (`PK` does not help, board), and the data is lost. Use a read timeout in the app. Drop the socket after `Ok(0)` (checked on a TCP client)
 * Logging with `defmt` or `log` (feature `defmt` or `log`; use one of them)
 * Full async support, based on `embassy` libraries
 
@@ -50,6 +50,8 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 * `set_auto_connect` sends `CC=2` at each join, after `CB` and before `C1`. The values of the module are: 0 off, 1 join at power-up and reset (needs `Z1`, so nothing in RAM: not used), 2 auto-reconnect, 3 both. `CC` is in RAM only, and a reset clears it. The driver never sends `Z1`.
 * Checked on the board: `CC=2` does not make the module join again after `CD`, the driver join after it works, and there is no double join. On a real loss of the access point (hostapd on opi5, link check 10 s), the module did not join again by itself. The link check saw the loss in 1 to 10 s, and the driver joined again about 10 s later. While the access point was away, each failed join took about 21 s (`CB=2`), and `run` did not return. If the module joins again before the next link check, `CS` says connected and the driver does nothing: the old sockets work when the IP address is the same, and fail when it is not. Drop sockets on errors.
 * A TCP socket stays in the module after `CD` and a new join with the same IP address, but the driver treats all sockets as ended.
+* A TLS or TCP socket after `rejoin` or a reset gives `WriteError`, `ReadError`, `SocketClosed` or `Ok(0)` on read. Drop it: the drop sends no command, because the module has forgotten the slot.
+* On a home access point the join often failed 1 or 2 times before it worked (`Join(UnableToAssociate)`, 8 to 17 s per try; the first join after a reset in 5 of 11 runs). On a hostapd access point every join worked at the first try.
 
 ## Access point mode
 
