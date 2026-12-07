@@ -32,8 +32,7 @@ where
         buf.extend_from_slice(header.as_bytes()).unwrap();
         buf.extend_from_slice(pem).unwrap();
         buf.push(0).unwrap();
-        self.bus
-            .write(&[buf.as_slice()])
+        self.write_bus(&[buf.as_slice()])
             .await
             .map_err(|_| SocketError::WriteError)?;
         let mut response = [0u8; 128];
@@ -141,7 +140,7 @@ where
         }
         loop {
             {
-                let mut adapter = self.adapter.lock().await;
+                let mut adapter = self.lock().await;
                 if adapter.joined {
                     for (ty, pem) in pems {
                         adapter.pg(ty, pem).await?;
@@ -212,7 +211,7 @@ where
         // Check first: a bad address must not wait for the join and must not be sent.
         let remote = udp::remote_v4(remote).ok_or(SocketError::ConnectError)?;
         let handle = self.new_socket().await?;
-        let mut adapter = self.adapter.lock().await;
+        let mut adapter = self.lock().await;
         match adapter.tls_setup(handle, remote, verify).await {
             Ok(()) => {}
             Err(SocketError::Timeout) => {
@@ -221,7 +220,7 @@ where
                 adapter.socket_pool.close(handle);
                 adapter.socket_pool.close(handle);
                 // New calls wait for `run` to join again, not 60 s on a wedged module.
-                self.wedged(adapter);
+                adapter.wedge = true;
                 return Err(SocketError::Timeout);
             }
             Err(e) => {

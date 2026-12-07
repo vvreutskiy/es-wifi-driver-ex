@@ -26,6 +26,7 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 * MAC address and IP settings: `EsWifi::mac` (command `Z5`) and `EsWifi::network_info` (command `C?`). Both work before the join
 * Static IP and DNS: the `ip_config` parameter of `EsWifi::run` (commands `C4`, `C6` to `CA`)
 * Access point mode: `EsWifi::run_ap` (commands `MS`, `AS`, `A1`, `A2`, `AC`, `AD`), WPA2 only (see Access point mode)
+* End of stream: `read` returns `Ok(0)` after the peer closed (FIN), once all data is read. After an RST, or when `write` came first after the FIN, `read` waits for data that never comes. Drop the socket after `Ok(0)` (checked on a TCP client)
 * Logging with `defmt` or `log` (feature `defmt` or `log`; use one of them)
 * Full async support, based on `embassy` libraries
 
@@ -39,8 +40,10 @@ Driver for the es-wifi adapter from Inventek. The adapter is used on boards such
 
 ## Join and reconnect
 
+* `run` returns `Join(InvalidSsid)` for an SSID that is not 1 to 32 bytes or has a control byte (CR, LF), and `Join(InvalidPassword)` for a password of more than 64 bytes or with a control byte (not for `Open`). It sends nothing and does not reset the module. A control byte would end the command and start another one. The driver does not check the WPA minimum of 8 bytes.
 * `set_join_retries` sets `CB`. The module takes 1 to 10 and gives an error for 0 and 11, so the driver cuts the value to that range. The module default is 3 (the manual says 0 to 10 and 5; the board differs). The driver sends 2 by default. A failed try takes 6 to 10 s (a wrong SSID is slower): a failed join takes about 20 s with 2 tries, and about 42 s with 5.
-* `run` checks the link every 30 s (`set_link_check`, `None` turns it off; call it before `run`). It sends `CS` only when the network is joined, so there is no check after `disconnect`. When the module says "not connected", `run` resets the module and joins again. All sockets end. A `CS` that fails is not "not connected".
+* `run` checks the link every 30 s (`set_link_check`, `None` turns it off; call it before `run`). It sends `CS` only when the network is joined, so there is no check after `disconnect`. When the module says "not connected", `run` resets the module and joins again. All sockets end. A `CS` that fails is not "not connected", but a bus `Timeout` of `CS` resets the module.
+* A bus `Timeout` after `disconnect` resets the module and joins again.
 * A failed first join returns the error from `run`. After that, a failed join (after `rejoin`, a lost link or 3 failed closes) does not return when the link check is on: `run` tries again at each check, as long as the access point is away. With the check off, the error returns as before. A bus failure always returns. A call to `disconnect` stops the retries until `rejoin`.
 * A failed join holds the adapter lock for about 20 s. While the access point is away, the lock is busy for that time at each check. `connect`, `tls_connect` and `listen` wait without an error until a join works, and `scan` waits for the join try to end.
 * `set_auto_connect` sends `CC=2` at each join, after `CB` and before `C1`. The values of the module are: 0 off, 1 join at power-up and reset (needs `Z1`, so nothing in RAM: not used), 2 auto-reconnect, 3 both. `CC` is in RAM only, and a reset clears it. The driver never sends `Z1`.
@@ -107,7 +110,7 @@ The module behavior comes from a board spike (firmware C3.5.2.7, a Mosquitto bro
 * The module sends the keep-alive ping by itself. It does not reconnect.
 * A wrong password, a stopped broker or a closed port make the module stop answering. `mqtt_connect` then returns `Timeout` after 10 s, and the driver resets the module and joins the network again. That ends all sockets.
 * A broker restart hangs the module for all sockets until the next MQTT call. That call returns `Timeout` after 10 s, and the driver resets the module. Poll `receive_into`, so that the next call comes soon. Drop the session and call `mqtt_connect` again.
-* Each TCP call that waits for the hung module takes about 60 s and then fails, and the reset comes after it. Only an MQTT `Timeout` starts the reset. The 60 s is the ready timeout of the bus: set a shorter one with `Pins::with_ready_timeout`.
+* Each TCP call that waits for the hung module takes about 60 s and then fails, and the reset comes after it. A bus `Timeout` on any command (the ready timeout, or 8 KB of dropped bytes) resets the module and joins again, and all sockets end. The 60 s is the ready timeout of the bus: set a shorter one with `Pins::with_ready_timeout`.
 * **The recovery after a broker failure is not reliable.** In 1 of 3 board runs, the module answered a publish after a broker restart with an error after 1.7 s (`WriteError`), not with a hang. The driver then does not reset the module. The drop of the session hung, and the next `mqtt_connect` took 34 s. With a TCP loop at the same time, the TCP echo stopped for 60 to 76 s, the MQTT `Timeout` came after 69 s, and in 1 of 2 runs the driver did not recover in 150 s. A wrong password gave `ConnectError` after 12 s, with no reset, in 1 of 2 runs. Use MQTT with a broker that stays up. After an MQTT error, call `rejoin` to reset the module.
 * The module has no command that clears a subscribe topic, and an empty topic makes it subscribe to the topic `2`. The driver sends all 3 `PM=1` indexes. An unused index gets a copy of topic 0: the broker sees the same SUBSCRIBE again, and a message arrives once. With no topic, all 3 indexes get `"`: the broker sees SUBSCRIBEs to the topic `"`, and a message arrives when somebody publishes to that topic. Deny that topic in the broker ACL.
 * A message of more than 1460 bytes (2000 on the board) makes the call time out, and the driver resets the module. Anybody who can publish to a subscribed topic can do that. Set `message_size_limit` in the broker.
@@ -141,6 +144,11 @@ Checked on the board (firmware C3.5.2.7):
 * `set_tls_credentials` writes flash: call it only when the files change. An identical rewrite answers `Match`.
 * Each PEM has at most 1708 bytes. A PEM of 1842 bytes hangs the module.
 * The example's `tls/` files are dummies. `tls/client.key` is a public key that only satisfies the module; never use it for anything else. The dummy certificates expire on 2027-01-05, and whether the module checks the dates is NOT tested.
+
+## Custom Bus
+
+* `Bus::reset` returns a `Result`, and `PinError` has a `Reset` variant: a failed reset or wakeup pin gives `Error::Bus`, not a panic. An own `Bus` implementation must change the signature, and an exhaustive `match` on `PinError` needs the new variant.
+* An own `Bus` must override `Bus::is_timeout`, or no bus timeout resets the module (the default is `false`).
 
 ## Examples
 

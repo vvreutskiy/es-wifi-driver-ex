@@ -96,7 +96,7 @@ where
     pub async fn listen(&self, port: u16) -> Result<EsWifiListener<'_, B>, SocketError> {
         let (handle, generation) = loop {
             {
-                let mut adapter = self.adapter.lock().await;
+                let mut adapter = self.lock().await;
                 if adapter.joined {
                     self.stop_servers(&mut adapter).await;
                     let handle = adapter.socket()?;
@@ -150,7 +150,7 @@ where
     ) -> Result<(EsWifiSocket<'_, B>, SocketAddr), SocketError> {
         let deadline = Instant::now() + timeout;
         if self.served {
-            let mut adapter = self.adapter.adapter.lock().await;
+            let mut adapter = self.adapter.lock().await;
             if adapter.generation != self.generation {
                 return Err(SocketError::AcceptError);
             }
@@ -159,7 +159,7 @@ where
         }
         loop {
             {
-                let mut adapter = self.adapter.adapter.lock().await;
+                let mut adapter = self.adapter.lock().await;
                 if adapter.generation != self.generation {
                     return Err(SocketError::AcceptError);
                 }

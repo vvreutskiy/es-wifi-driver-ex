@@ -45,6 +45,8 @@ pub(crate) struct DriverState<B: Bus> {
     pub(crate) join_failed: bool,
     /// The module runs the access point (`run_ap`), not a station.
     pub(crate) ap: bool,
+    /// The bus had a timeout: the module may not answer. The lock guard resets it when it drops.
+    pub(crate) wedge: bool,
 }
 
 impl<B: Bus> DriverState<B> {
@@ -63,6 +65,7 @@ impl<B: Bus> DriverState<B> {
             auto_connect: false,
             join_failed: false,
             ap: false,
+            wedge: false,
         }
     }
 
@@ -72,6 +75,7 @@ impl<B: Bus> DriverState<B> {
         self.joined = false;
         self.started = false;
         self.ap = false;
+        self.wedge = false;
         self.generation = self.generation.wrapping_add(1);
         self.udp_ports = [0; 4];
         self.stale = self.socket_pool.in_use();
@@ -80,7 +84,7 @@ impl<B: Bus> DriverState<B> {
         // `mqtt` stays: the module forgets the session, but the sweep in `run` must still close
         // the dropped session, and it sends nothing when the generation is old.
 
-        self.bus.reset().await;
+        self.bus.reset().await?;
 
         let mut response = [0; 4];
         let pos = self.bus.read_prompt(&mut response).await?;
@@ -119,15 +123,30 @@ impl<B: Bus> DriverState<B> {
         command: &[u8],
         response: &'m mut [u8],
     ) -> Result<&'m [u8], B::Error> {
-        self.bus.write(&[command]).await?;
+        self.write_bus(&[command]).await?;
         self.receive(response).await
+    }
+
+    /// Write to the bus. A bus timeout sets `wedge`. Every write goes through here.
+    pub(crate) async fn write_bus(&mut self, parts: &[&[u8]]) -> Result<(), B::Error> {
+        let result = self.bus.write(parts).await;
+        if let Err(e) = &result {
+            self.wedge |= B::is_timeout(e);
+        }
+        result
     }
 
     pub(crate) async fn receive<'m>(
         &'m mut self,
         response: &'m mut [u8],
     ) -> Result<&'m [u8], B::Error> {
-        let len = self.bus.read(response).await?;
+        let len = match self.bus.read(response).await {
+            Ok(len) => len,
+            Err(e) => {
+                self.wedge |= B::is_timeout(&e);
+                return Err(e);
+            }
+        };
         Ok(&response[0..len])
     }
 

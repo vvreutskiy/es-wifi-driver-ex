@@ -54,7 +54,7 @@ where
     pub(crate) async fn connect(&mut self, remote: SocketAddr) -> Result<(), SocketError> {
         let timeout = Instant::now() + self.connect_timeout;
         while Instant::now() < timeout {
-            let mut adapter = self.adapter.adapter.lock().await;
+            let mut adapter = self.adapter.lock().await;
             // A reset came between `new_socket` and this lock: wait for the join again.
             if !adapter.joined {
                 drop(adapter);
@@ -121,7 +121,7 @@ where
     B: Bus + 'a,
 {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
-        let mut adapter = self.adapter.adapter.lock().await;
+        let mut adapter = self.adapter.lock().await;
         adapter.write(self.handle, buf, self.write_timeout_ms).await
     }
 
@@ -140,11 +140,16 @@ where
         }
         // Lock for one read at a time: an empty read waits for the module read timeout,
         // and other sockets must get the adapter between reads. Ok(0) would mean end of
-        // stream, so keep waiting until some data arrives.
+        // stream, so keep waiting until some data arrives, or the module says the peer closed.
         loop {
             let n = {
-                let mut adapter = self.adapter.adapter.lock().await;
-                adapter.read(self.handle, buf).await?
+                let mut adapter = self.adapter.lock().await;
+                match adapter.read(self.handle, buf).await {
+                    Ok(n) => n,
+                    // The module has no more data and the peer closed: end of stream.
+                    Err(SocketError::SocketClosed) => return Ok(0),
+                    Err(e) => return Err(e),
+                }
             };
             if n > 0 {
                 return Ok(n);

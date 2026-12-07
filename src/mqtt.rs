@@ -2,10 +2,9 @@ use crate::bus::Bus;
 use crate::error::SocketError;
 use crate::parser;
 use crate::transport::DriverState;
-use crate::{Control, EsWifi};
+use crate::{Control, EsWifi, Guard};
 use core::net::SocketAddrV4;
 use embassy_time::{Duration, Timer, with_timeout};
-use futures_intrusive::sync::LocalMutexGuard;
 use heapless::String;
 
 /// The limit of each exchange with the module. A connect takes about 3 s, and a command takes
@@ -178,8 +177,7 @@ where
         let mut response = [0u8; MAX_MESSAGE + 16];
         self.mqtt_ok(command!(8, "P0={}", handle), err).await?;
         // The read command goes out alone: the reply is the data.
-        self.bus
-            .write(&[b"R0\x0D\x0A"])
+        self.write_bus(&[b"R0\x0D\x0A"])
             .await
             .map_err(|_| SocketError::Timeout)?;
         let reply = self
@@ -242,7 +240,7 @@ where
         }
         loop {
             {
-                let adapter = self.adapter.lock().await;
+                let adapter = self.lock().await;
                 if self.mqtt_owned.get() {
                     return Err(SocketError::OpenError);
                 }
@@ -258,7 +256,7 @@ where
     /// The connect, with the lock held from the check of `mqtt_owned` to the end.
     async fn mqtt_open(
         &self,
-        mut adapter: LocalMutexGuard<'_, DriverState<B>>,
+        mut adapter: Guard<'_, B>,
         broker: SocketAddrV4,
         config: &MqttConfig<'_>,
     ) -> Result<EsWifiMqtt<'_, B>, SocketError> {
@@ -273,7 +271,7 @@ where
             adapter.socket_pool.close(handle);
             if matches!(e, SocketError::Timeout) {
                 // The module is wedged and does not answer `P6=0`: reset it.
-                self.wedged(adapter);
+                adapter.wedge = true;
             }
             return Err(e);
         }
@@ -297,7 +295,7 @@ where
 /// module stops answering. The next call returns `Timeout` after 10 s, and the driver resets
 /// the module and joins the network again. That ends every socket. Drop the session and call
 /// [`EsWifi::mqtt_connect`] again. Each TCP call that waits for the hung module takes about
-/// 60 s and then fails, and the reset comes after it. Only an MQTT `Timeout` starts the reset.
+/// 60 s and then fails, and the reset comes after it. A bus `Timeout` on any command (the ready timeout, or 8 KB of dropped bytes) also resets the module.
 ///
 /// After a reset, a disconnect or a rejoin, every call returns `SocketClosed`. Do not drop the
 /// futures (for example with `with_timeout`): the reply stays in the module and corrupts the
@@ -319,8 +317,8 @@ where
 {
     /// Lock the adapter. The session works only in the generation of its connect, and while the
     /// module answers.
-    async fn lock(&self) -> Result<LocalMutexGuard<'a, DriverState<B>>, SocketError> {
-        let adapter = self.wifi.adapter.lock().await;
+    async fn lock(&self) -> Result<Guard<'a, B>, SocketError> {
+        let adapter = self.wifi.lock().await;
         if !adapter.joined || adapter.generation != self.generation {
             return Err(SocketError::SocketClosed);
         }
@@ -330,11 +328,11 @@ where
     /// Give `result` back. After a `Timeout`, reset the module first.
     fn finish<T>(
         &self,
-        adapter: LocalMutexGuard<'a, DriverState<B>>,
+        mut adapter: Guard<'a, B>,
         result: Result<T, SocketError>,
     ) -> Result<T, SocketError> {
         if matches!(result, Err(SocketError::Timeout)) {
-            self.wifi.wedged(adapter);
+            adapter.wedge = true;
         }
         result
     }

@@ -27,31 +27,39 @@ struct Mock {
     resets: usize,
     /// The reset yields once, like the real one that waits for the pins.
     yield_in_reset: bool,
+    /// When the replies run out, `read` fails with a timeout (the error is `true`), not `false`.
+    timeout: bool,
 }
 
 impl Bus for Mock {
-    type Error = ();
+    /// `true` is a timeout.
+    type Error = bool;
 
-    async fn reset(&mut self) {
+    fn is_timeout(error: &bool) -> bool {
+        *error
+    }
+
+    async fn reset(&mut self) -> Result<(), bool> {
         self.resets += 1;
         if self.yield_in_reset {
             embassy_futures::yield_now().await;
         }
+        Ok(())
     }
 
-    async fn read_prompt(&mut self, prompt: &mut [u8]) -> Result<usize, ()> {
+    async fn read_prompt(&mut self, prompt: &mut [u8]) -> Result<usize, bool> {
         prompt[..4].copy_from_slice(b"\r\n> ");
         Ok(4)
     }
 
-    async fn write(&mut self, parts: &[&[u8]]) -> Result<(), ()> {
+    async fn write(&mut self, parts: &[&[u8]]) -> Result<(), bool> {
         self.writes
             .push(parts.iter().map(|part| part.to_vec()).collect());
         Ok(())
     }
 
-    async fn read(&mut self, response: &mut [u8]) -> Result<usize, ()> {
-        let reply = self.replies.pop_front().ok_or(())?;
+    async fn read(&mut self, response: &mut [u8]) -> Result<usize, bool> {
+        let reply = self.replies.pop_front().ok_or(self.timeout)?;
         // Like the real bus: the bytes that do not fit are dropped.
         let len = reply.len().min(response.len());
         response[..len].copy_from_slice(&reply[..len]);
@@ -302,7 +310,7 @@ fn read_fails_on_an_error_reply() {
 
     let result = block_on(driver.read(0, &mut buf));
 
-    assert!(matches!(result, Err(SocketError::ReadError)));
+    assert!(matches!(result, Err(SocketError::SocketClosed)));
 }
 
 #[test]
@@ -2396,6 +2404,44 @@ fn run_rejects_an_invalid_static_ip_without_sending() {
 }
 
 #[test]
+fn run_rejects_bad_ssid_and_password_with_no_reset() {
+    let long_ssid = "a".repeat(33);
+    let long_psk = "p".repeat(65);
+    let bad = [
+        ("", "secret", JoinError::InvalidSsid),
+        (long_ssid.as_str(), "secret", JoinError::InvalidSsid),
+        ("a\rb", "secret", JoinError::InvalidSsid),
+        ("a\nAT", "secret", JoinError::InvalidSsid),
+        ("mynet", long_psk.as_str(), JoinError::InvalidPassword),
+        ("mynet", "pass\r\nword", JoinError::InvalidPassword),
+    ];
+    for (ssid, psk, error) in bad {
+        let wifi = EsWifi::new(Mock::default());
+
+        let result = block_on(wifi.run(ssid, psk, Security::Wpa2, IpConfig::Dhcp));
+
+        assert!(matches!(result, Err(crate::Error::Join(e)) if e as u8 == error as u8));
+        let adapter = block_on(wifi.adapter.lock());
+        assert_eq!(adapter.bus.resets, 0);
+        assert!(adapter.bus.writes.is_empty());
+    }
+}
+
+#[test]
+fn run_does_not_check_the_password_of_an_open_network() {
+    // The password is not sent for `Open`: a reset follows and the mock has no reply for it.
+    let wifi = EsWifi::new(Mock::default());
+
+    let run = wifi.run("mynet", "a\r", Security::Open, IpConfig::Dhcp);
+
+    assert!(!matches!(
+        within(300, run),
+        Some(Err(crate::Error::Join(JoinError::InvalidPassword)))
+    ));
+    assert_eq!(block_on(wifi.adapter.lock()).bus.resets, 1);
+}
+
+#[test]
 fn run_sends_the_static_ip_on_every_join() {
     // Each start sends MT=1; each join sends 4 credential commands and 6 IP commands, then C0.
     let mut replies = vec![OK];
@@ -3876,7 +3922,7 @@ fn rejoin_with_a_full_channel_returns_and_run_joins_again() {
 fn a_pending_close_after_a_wedge_sends_no_command() {
     let wifi = joined_wifi(&[]);
     let socket = udp_client(&wifi);
-    wifi.wedged(block_on(wifi.adapter.lock()));
+    wifi.wedged(&mut block_on(wifi.adapter.lock()));
     drop(socket);
 
     assert_eq!(within(1000, wifi.close_dropped(0)), Some(true));
@@ -3890,7 +3936,7 @@ fn a_pending_close_after_a_wedge_sends_no_command() {
 fn a_pending_mqtt_close_after_a_wedge_frees_the_session() {
     let wifi = joined_wifi(&[]);
     let session = mqtt_session(&wifi);
-    wifi.wedged(block_on(wifi.adapter.lock()));
+    wifi.wedged(&mut block_on(wifi.adapter.lock()));
     drop(session);
 
     assert_eq!(within(1000, wifi.close_dropped(0)), Some(true));
@@ -3977,4 +4023,136 @@ fn bound_receive_timeout_sends_no_status_request_when_nothing_came() {
     let result = block_on(socket.send(local, remote, b"hi"));
     assert!(matches!(result, Err(SocketError::WriteError)));
     assert_eq!(wifi_sent(&wifi).len(), sent);
+}
+
+#[test]
+fn bus_timeout_on_any_command_resets_the_module() {
+    let wifi = joined_wifi(&[]);
+    {
+        let mut adapter = block_on(wifi.adapter.lock());
+        adapter.started = true;
+        adapter.bus.timeout = true;
+    }
+
+    // The mock has no reply for `CS`: the bus times out.
+    let result = block_on(wifi.link_up());
+
+    assert!(matches!(result, Err(SocketError::ReadError)));
+    assert!(wifi.rejoin_pending.get());
+    assert!(matches!(wifi.control.try_receive(), Ok(Control::Sweep)));
+    let adapter = block_on(wifi.adapter.lock());
+    assert!(!adapter.joined);
+    assert!(!adapter.wedge);
+}
+
+#[test]
+fn bus_timeout_on_tcp_read_resets_the_module() {
+    use embedded_io_async::Read as _;
+    let connected = b"\r\n[TCP  RC] Connecting to 192.168.100.102\r\nOK\r\n> ";
+    let wifi = joined_wifi(&[OK, OK, OK, OK, connected]);
+    let mut socket = block_on(wifi.connect("192.168.100.102:8088".parse().unwrap())).unwrap();
+    feed(&wifi, &[OK, OK, OK]);
+    block_on(wifi.adapter.lock()).bus.timeout = true;
+    let mut buf = [0u8; 16];
+
+    // `P0`, `R1` and `R3` work, then `R0` gets no reply.
+    let result = block_on(socket.read(&mut buf));
+
+    assert!(matches!(result, Err(SocketError::ReadError)));
+    assert!(wifi.rejoin_pending.get());
+    assert!(!block_on(wifi.adapter.lock()).joined);
+}
+
+#[test]
+fn error_reply_does_not_reset_the_module() {
+    let wifi = joined_wifi(&[ERROR]);
+    block_on(wifi.adapter.lock()).bus.timeout = true;
+
+    let result = block_on(wifi.link_up());
+
+    assert!(matches!(result, Err(SocketError::ReadError)));
+    assert!(!wifi.rejoin_pending.get());
+    assert!(block_on(wifi.adapter.lock()).joined);
+}
+
+#[test]
+fn read_returns_end_of_stream_after_peer_close() {
+    use embedded_io_async::Read as _;
+    let wifi = joined_wifi(&[OK, OK, OK, OK, TCP_CONNECTED]);
+    block_on(wifi.adapter.lock()).started = true;
+    let mut socket = block_on(wifi.connect("192.168.100.102:8088".parse().unwrap())).unwrap();
+    // Two reads: `P0`, `R1`, `R3`, then `R0` gets `-1` + `ERROR`.
+    feed(&wifi, &[OK, OK, OK, ERROR, OK, OK, OK, ERROR]);
+    let mut buf = [0u8; 16];
+
+    assert_eq!(block_on(socket.read(&mut buf)).unwrap(), 0);
+    assert_eq!(block_on(socket.read(&mut buf)).unwrap(), 0);
+
+    // The socket stays open until the drop: the close sends `P0` and `P6=0`.
+    feed(&wifi, &[OK, PLAIN_OK]);
+    drop(socket);
+    assert_eq!(within(1000, wifi.close_dropped(0)), Some(true));
+    let sent = wifi_sent(&wifi);
+    assert_eq!(&sent[sent.len() - 2..], ["P0=0\r\n", "P6=0\r\n"]);
+}
+
+#[test]
+fn read_returns_data_then_end_of_stream() {
+    use embedded_io_async::Read as _;
+    let wifi = joined_wifi(&[OK, OK, OK, OK, TCP_CONNECTED]);
+    let mut socket = block_on(wifi.connect("192.168.100.102:8088".parse().unwrap())).unwrap();
+    let hello: &[u8] = b"\r\nhello\r\nOK\r\n> ";
+    feed(&wifi, &[OK, OK, OK, hello, OK, OK, OK, ERROR]);
+    let mut buf = [0u8; 16];
+
+    let len = block_on(socket.read(&mut buf)).unwrap();
+    assert_eq!(&buf[..len], b"hello");
+    assert_eq!(block_on(socket.read(&mut buf)).unwrap(), 0);
+}
+
+#[test]
+fn two_wedges_in_a_row_give_one_reset() {
+    let wifi = EsWifi::new(Mock::default());
+    wifi.set_link_check(None);
+    feed(&wifi, &join_replies(JOINED));
+    feed(&wifi, &join_replies(JOINED));
+
+    let result = within(
+        500,
+        select(
+            wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp),
+            async {
+                Timer::after(Duration::from_millis(100)).await;
+                // Task A wedges the module. Task B waits for the lock and wedges it too.
+                let mut a = wifi.lock().await;
+                a.wedge = true;
+                let b = async {
+                    wifi.lock().await.wedge = true;
+                };
+                embassy_futures::join::join(b, async { drop(a) }).await;
+                Timer::after(Duration::from_millis(300)).await;
+            },
+        ),
+    );
+
+    // The first reset of `run` and one for both wedges.
+    assert!(matches!(result, Some(Either::Second(()))));
+    assert_eq!(block_on(wifi.adapter.lock()).bus.resets, 2);
+    assert!(!wifi.rejoin_pending.get());
+}
+
+#[test]
+fn a_bus_timeout_in_the_reset_or_the_join_does_not_reset_again() {
+    // No reply for `MT=1`, then none for the join commands.
+    for replies in [&[][..], &[OK][..]] {
+        let wifi = EsWifi::new(Mock { timeout: true, ..Mock::default() });
+        wifi.set_link_check(Some(Duration::from_millis(50)));
+        feed(&wifi, replies);
+
+        let result = within(300, wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp));
+
+        assert!(matches!(result, Some(Err(_))));
+        assert!(!wifi.rejoin_pending.get());
+        assert_eq!(block_on(wifi.adapter.lock()).bus.resets, 1);
+    }
 }

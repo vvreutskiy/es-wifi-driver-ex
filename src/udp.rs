@@ -149,7 +149,7 @@ where
         self.at_ok(command!(8, "P0={}", handle), err).await?;
         self.at_ok(command!(16, "R1={}", MAX_DATAGRAM), err).await?;
         // The read command goes out alone: the reply is the data.
-        self.bus.write(&[b"R0\x0D\x0A"]).await.map_err(|_| err)?;
+        self.write_bus(&[b"R0\x0D\x0A"]).await.map_err(|_| err)?;
         let reply = self.receive(&mut response).await.map_err(|_| err)?;
         let Some(data) = parser::udp_read(reply).map_err(|_| err)? else {
             return Ok(None);
@@ -180,7 +180,7 @@ where
         };
         let (handle, generation) = loop {
             {
-                let mut adapter = self.adapter.lock().await;
+                let mut adapter = self.lock().await;
                 if adapter.joined {
                     // The module has one server task: stop the dropped servers first.
                     self.stop_servers(&mut adapter).await;
@@ -253,7 +253,7 @@ where
         }
         let (handle, generation) = loop {
             {
-                let mut adapter = wifi.adapter.lock().await;
+                let mut adapter = wifi.lock().await;
                 if adapter.joined {
                     break (adapter.udp_connect(remote).await?, adapter.generation);
                 }
@@ -303,7 +303,7 @@ where
     type Error = SocketError;
 
     async fn send(&mut self, data: &[u8]) -> Result<(), Self::Error> {
-        let mut adapter = self.adapter.adapter.lock().await;
+        let mut adapter = self.adapter.lock().await;
         if adapter.generation != self.generation {
             return Err(SocketError::SocketClosed);
         }
@@ -335,7 +335,7 @@ where
         let deadline = Instant::now().checked_add(timeout).unwrap_or(Instant::MAX);
         loop {
             {
-                let mut adapter = self.adapter.adapter.lock().await;
+                let mut adapter = self.adapter.lock().await;
                 if adapter.generation != self.generation {
                     return Err(SocketError::SocketClosed);
                 }
@@ -393,7 +393,7 @@ where
         if !local_ok(local, self.port) {
             return Err(err);
         }
-        let mut adapter = self.adapter.adapter.lock().await;
+        let mut adapter = self.adapter.lock().await;
         if adapter.generation != self.generation {
             return Err(SocketError::SocketClosed);
         }
@@ -431,7 +431,7 @@ where
         let deadline = Instant::now().checked_add(timeout).unwrap_or(Instant::MAX);
         loop {
             {
-                let mut adapter = self.adapter.adapter.lock().await;
+                let mut adapter = self.adapter.lock().await;
                 if adapter.generation != self.generation {
                     return Err(SocketError::SocketClosed);
                 }

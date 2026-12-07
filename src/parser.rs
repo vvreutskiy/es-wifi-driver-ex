@@ -876,6 +876,15 @@ mod tests {
     }
 
     #[test]
+    fn parse_response_keeps_data_that_looks_like_an_error() {
+        let input = b"\r\nab-1\r\nERROR\r\n> \r\nOK\r\n> ";
+
+        let (_, response) = super::parse_response(input).unwrap();
+
+        assert!(matches!(response, super::ReadResponse::Ok(b"ab-1\r\nERROR\r\n> ")));
+    }
+
+    #[test]
     fn test_response_parser_unexpected_error() {
         let input = &[
             0x0d, 0x0a, 0x2d, 0x31, 0x0d, 0x0a, 0x52, 0x0d, 0x0a, 0x3e, 0x20,

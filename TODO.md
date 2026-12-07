@@ -11,24 +11,25 @@
 - Example: regenerate the certificates in `examples/stm32l4-discovery-kit/tls` with `-days 3650` (`openssl req -x509 ... -days 3650`) because the dummy ones expire on 2027-01-05, write them once with `TLS_WRITE_CERTS=1`, and test an expired server certificate (does the module check the dates?).
 - `PG` writes flash on each call. A same-content rewrite on set 3 answers `Match` (checked on the board), but it is not known whether it skips the write.
 - `PG` of a PEM between 1709 and 1841 bytes is not tested: 1708 works, 1842 hangs the module. `MAX_PEM` is 1708.
-- A TLS or TCP socket after `rejoin` or a reset gives `WriteError`, `ReadError` or (for a write that gets `-1` + `ERROR`) `Timeout`. Drop it: the drop sends no command, because the module has forgotten the slot.
-- Scan: in 2 of about 27 board runs, `F0` sent directly after the module reset got no reply, and `scan` returned `ReadError` after the 60 s READY timeout. The cause is not known. If it occurs again, add a scan timeout that resets the module (as `tls_connect` does), or wait a short time after the reset.
+- A TLS or TCP socket after `rejoin` or a reset gives `WriteError`, `Ok(0)` on read (the module answers `-1`, like after a peer close), `ReadError` or (for a write that gets `-1` + `ERROR`) `Timeout`. Drop it: the drop sends no command, because the module has forgotten the slot.
+- Scan: in 2 of about 27 board runs, `F0` sent directly after the module reset got no reply, and `scan` returned `ReadError` after the 60 s READY timeout. The cause is not known. The driver now resets the module after the 60 s ready timeout (a bus `Timeout`). A shorter scan timeout that resets the module (as `tls_connect` does), or a short wait after the reset, is still open.
 - A listener or bound UDP socket dropped while an MQTT or TLS call hangs: when `run` already waits in the stop sweep, it sends `P0`/`P5=0` to the wedged module (up to 10 s) before the reset. A `!started` check in `stop_servers` is the fix, but `joined_wifi` in the tests leaves `started` false, so 2 UDP tests must set it first.
 - A stalled write locks the adapter for up to the write timeout (30 s at most): other sockets, DNS and the close in `run` wait.
 - MQTT: the `PM=4` command string (the password) is on the stack and is not cleared, like the `C2` string.
 - MQTT: a session dropped while its close hangs (no wedge before) holds the adapter for about 30 s (3 closes of 10 s each, then a reset). After a wedge, the close sends no command.
 - `stop_server` has a 10 s limit (src/server.rs). With the yield it can now drop a stuffing read, and no reset follows.
-- The data loop of `Pins::read` has no yield and no `ready_timeout` check (bounded by the 8 KB cap). A firmware that sends stuffing in the middle of a reply now gets `Timeout` after about 20 ms, not after the ready timeout.
+- The data loop of `Pins::read` has no yield and no `ready_timeout` check (bounded by the 8 KB cap). A firmware that sends stuffing in the middle of a reply now gets `Timeout` after about 20 ms, not after the ready timeout, and the driver resets the module.
 - MQTT: an empty message is lost (`R0` gives the same reply as for no message).
 - MQTT: after `utc_time()` (`GT`), `mqtt_connect` hung at `P6=1` in 10 of 10 board runs. `network_info()` then `utc_time()` then connect worked in 1 of 3. The broker saw a TCP connect and no CONNECT. The call ends as `Timeout` after 10 s, with a reset. `network_info()` before the connect worked (4 of 4). The cause is not known. Find it, or send a command that undoes the effect of `GT`.
 - MQTT: the broker sees SUBSCRIBEs to the topic `"` when there is no topic, and the same SUBSCRIBE up to 3 times when there are fewer than 3 topics. The module has no clear for a topic. A module reset between sessions sends only the set indexes (checked on the board), but costs 3.5 to 10.5 s.
 - MQTT: the recovery after a broker failure is not reliable (2026-12-06). After a broker restart, a publish gave `WriteError` after 1.7 s in 1 of 3 runs, with no reset; the drop then hung on 2 close timeouts and the next `mqtt_connect` gave `Timeout` after 34 s (2 resets). With a TCP echo loop, the echo stopped for 60 to 76 s, and 1 of 2 runs did not recover in 150 s. A wrong password gave `ConnectError` after 12 s with no reset in 1 of 2 runs. A possible fix (not done, by decision): reset the module after every module-side error of `S3`, `R0` and `P6=1` in an MQTT session. First capture the raw replies after a broker restart.
 - A bus timeout during the join shows as `Join(InvalidSsid)` (the `CB` and `C1` errors map to it). Seen once on the board after the MCU was halted while the module was joined.
-- Link check: a `CS` that fails on the bus (60 s ready timeout, adapter lock held) repeats at each check and never resets the module.
 - Link check: after `CS` says 0, the user can call `disconnect()` before `reset` takes the lock: the driver then joins. Not timed on the board.
 - `R2=100` stays on the slot, so a TCP socket that later takes the slot reads with a 100 ms timeout (src/tcp.rs never sends R2; consider sending R2 in TCP connect).
 - UDP: a dropped client keeps its port until `run` has closed it, so a new client to the same remote port directly after a drop gets `ConnectError` (about 1 ms, 5 of 5 on the board). The app must retry after a short wait.
-- `S3` after a peer close (FIN or RST) answers `-1` + `ERROR` in about 16 ms, so `write` returns `Timeout` for a closed connection too. `R0` after a FIN gives `ReadError`; after an RST it returns no data and the read loop polls every 25 ms.
+- `S3` after a peer close (FIN or RST) answers `-1` + `ERROR` in about 16 ms, so `write` returns `Timeout` for a closed connection too.
+- After an RST, or when `S3` comes first after a FIN: `R0` answers an empty OK until `P6=0` (board, 2026-12-07), so `read` polls every 25 ms for ever. Data is lost on an RST. `P?` shows nothing.
+- An RST that comes after the board read data gave `Ok(0)` once (172 ms), then the next `read` waited (no `Ok(0)` in 5 s) (board, 2026-12-07, one run). The rule is not known.
 - 2 of about 125 DNS lookups on the hostapd network gave `DnsError` after 9.95 s; the next lookup worked. Cause not known.
 
 ## Not checked on the board
@@ -48,14 +49,10 @@
 - Scan: an SSID that is not ASCII (a name that is not UTF-8 is skipped), the `F1`, `F2` and `F4` filters, and the 8 KB read cap.
 - Ping: a ping while a socket is open. The first ping to a live host timed out twice in 1 of 6 board runs (the request left the module about 0.95 s late; maybe the ARP lookup). `ping` says so in its doc.
 - `CC`: the raw reply bytes after `CD`.
+- End of stream (`Ok(0)` after a FIN) on a TLS socket and on a client of a listener (the board check was a plain TCP client).
 - `connect` after `rejoin()` with the fix of commit 704044c.
 
 ## Improvements
 
 From the review of the Zephyr `eswifi` driver and ST `es_wifi.c` (2026-12-05), ranked:
 
-- Reset the module when it sends data without end (ST `es_wifi_io.c`). Today `Pins::read` drops the bytes that do not fit and returns `Timeout` after 8 KB of dropped bytes. The module is not reset.
-- Check the reply structure for read data. `command_ok` fails when the word `ERROR` is anywhere in the reply, so a data reply that contains it can fail by mistake.
-- End of stream on read. A read on a closed client returns `ReadError`, not `Ok(0)`. After a module error on `R0` (reply `-1`), close the socket and return `Ok(0)`.
-- Reject a carriage return character in the SSID and the password in `join`. It would inject a command. Zephyr has the same gap.
-- Make `Bus::reset` return an error instead of a panic when a reset or wakeup pin fails.

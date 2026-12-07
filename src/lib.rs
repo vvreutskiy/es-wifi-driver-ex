@@ -49,6 +49,35 @@ use {
 
 type DriverMutex = NoopRawMutex;
 
+/// The adapter lock. When the bus timed out (`wedge`), the drop wakes `run` to reset the module.
+pub(crate) struct Guard<'a, B: Bus> {
+    guard: LocalMutexGuard<'a, DriverState<B>>,
+    wifi: &'a EsWifi<B>,
+}
+
+impl<B: Bus> core::ops::Deref for Guard<'_, B> {
+    type Target = DriverState<B>;
+
+    fn deref(&self) -> &DriverState<B> {
+        &self.guard
+    }
+}
+
+impl<B: Bus> core::ops::DerefMut for Guard<'_, B> {
+    fn deref_mut(&mut self) -> &mut DriverState<B> {
+        &mut self.guard
+    }
+}
+
+impl<B: Bus> Drop for Guard<'_, B> {
+    fn drop(&mut self) {
+        // Clear the flag: a task that waits for the lock must not reset the module again.
+        if core::mem::take(&mut self.guard.wedge) {
+            self.wifi.wedged(&mut self.guard);
+        }
+    }
+}
+
 /// eS-WiFi driver.
 pub struct EsWifi<B>
 where
@@ -138,13 +167,17 @@ where
 
     /// The module does not answer. New calls wait for the join, and `run` resets the module: the
     /// pin reset drops the reply that a cut command left in it.
-    pub(crate) fn wedged(&self, mut adapter: LocalMutexGuard<'_, DriverState<B>>) {
+    pub(crate) fn wedged(&self, adapter: &mut DriverState<B>) {
         adapter.joined = false;
         adapter.started = false;
-        drop(adapter);
         self.rejoin_pending.set(true);
         // A full channel already holds a wake for `run`.
         let _ = self.control.try_send(Control::Sweep);
+    }
+
+    /// Lock the adapter. A bus timeout while the lock is held resets the module (see `Guard`).
+    pub(crate) async fn lock(&self) -> Guard<'_, B> {
+        Guard { guard: self.adapter.lock().await, wifi: self }
     }
 
     /// Open a socket. Waits until `run` has joined the network: before that, the module is not
@@ -152,7 +185,7 @@ where
     pub(crate) async fn new_socket(&self) -> Result<u8, SocketError> {
         loop {
             {
-                let mut adapter = self.adapter.lock().await;
+                let mut adapter = self.lock().await;
                 if adapter.joined {
                     return adapter.socket();
                 }
@@ -169,19 +202,28 @@ where
         security: Security,
         ip_config: IpConfig,
     ) -> Result<(), Error<B::Error>> {
-        self.reset_mode(Mode::Sta { ssid, psk, security, ip_config }).await
+        self.reset_mode(Mode::Sta { ssid, psk, security, ip_config }, false).await
     }
 
-    async fn reset_mode(&self, mode: Mode<'_>) -> Result<(), Error<B::Error>> {
+    async fn reset_mode(&self, mode: Mode<'_>, covers_rejoin: bool) -> Result<(), Error<B::Error>> {
         let generation = {
-            let mut adapter = self.adapter.lock().await;
-            adapter.start().await.map_err(Error::Bus)?;
+            let mut adapter = self.lock().await;
+            let started = adapter.start().await;
+            // A reset from `try_join` covers a pending rejoin. Cleared under the lock: a task that
+            // waited for the lock can set it again before this point, and one reset covers both.
+            // The first reset of `run` keeps it: a `rejoin` before `run` gives a second reset.
+            if covers_rejoin {
+                self.rejoin_pending.set(false);
+            }
+            // A timeout in the reset or the join is handled here: the guard must not reset again.
+            adapter.wedge = false;
+            started.map_err(Error::Bus)?;
             // Set here, not in `start_ap`: a `disconnect` between the locks must send `AE`.
             adapter.ap = matches!(mode, Mode::Ap(_));
             adapter.generation
         };
         // Two locks, not one: a scan that waits during `start` runs before the join.
-        let mut adapter = self.adapter.lock().await;
+        let mut adapter = self.lock().await;
         // `disconnect` came between the locks: the user left on purpose, so do not join.
         if adapter.generation != generation {
             return Ok(());
@@ -195,6 +237,7 @@ where
             }
             Mode::Ap(config) => adapter.start_ap(&config).await,
         };
+        adapter.wedge = false;
         adapter.join_failed = result.is_err();
         result.map_err(Error::Join)?;
         debug!("Wi-Fi network joined");
@@ -209,15 +252,15 @@ where
     /// the check is off: with it on, both can reset the module, two resets for one loss.
     ///
     /// The errors are [`SocketError`], like the other socket calls, so that the type has no bus
-    /// parameter: `ReadError` when the command fails. A failed command is not "disconnected".
+    /// parameter: `ReadError` when the command fails. A failed command is not "disconnected", but a bus `Timeout` of `CS` resets the module.
     pub async fn link_up(&self) -> Result<bool, SocketError> {
-        self.adapter.lock().await.link_up().await
+        self.lock().await.link_up().await
     }
 
     /// Return the signal strength in dB (command `CR`), or `None` when no access point is
     /// associated. Returns `ReadError` when the command fails.
     pub async fn rssi(&self) -> Result<Option<i16>, SocketError> {
-        self.adapter.lock().await.rssi().await
+        self.lock().await.rssi().await
     }
 
     /// Return the UTC time in seconds since 1970-01-01 (command `GT`), at the time of the call
@@ -235,7 +278,7 @@ where
     pub async fn utc_time(&self) -> Result<Option<u64>, SocketError> {
         loop {
             {
-                let mut adapter = self.adapter.lock().await;
+                let mut adapter = self.lock().await;
                 if adapter.joined {
                     return adapter.utc_time().await;
                 }
@@ -250,7 +293,7 @@ where
     pub async fn app_info(&self) -> Result<AppInfo, SocketError> {
         loop {
             {
-                let mut adapter = self.adapter.lock().await;
+                let mut adapter = self.lock().await;
                 if adapter.joined {
                     return adapter.app_info().await;
                 }
@@ -265,7 +308,7 @@ where
     pub async fn system_settings(&self) -> Result<SystemSettings, SocketError> {
         loop {
             {
-                let mut adapter = self.adapter.lock().await;
+                let mut adapter = self.lock().await;
                 if adapter.joined {
                     return adapter.system_settings().await;
                 }
@@ -289,7 +332,7 @@ where
     pub async fn scan(&self) -> Result<heapless::Vec<AccessPoint, MAX_ACCESS_POINTS>, SocketError> {
         loop {
             {
-                let mut adapter = self.adapter.lock().await;
+                let mut adapter = self.lock().await;
                 if adapter.started {
                     return adapter.scan().await;
                 }
@@ -306,7 +349,7 @@ where
     pub async fn mac(&self) -> Result<[u8; 6], SocketError> {
         loop {
             {
-                let mut adapter = self.adapter.lock().await;
+                let mut adapter = self.lock().await;
                 if adapter.started {
                     return adapter.mac().await;
                 }
@@ -329,7 +372,7 @@ where
     pub async fn network_info(&self) -> Result<NetworkInfo, SocketError> {
         loop {
             {
-                let mut adapter = self.adapter.lock().await;
+                let mut adapter = self.lock().await;
                 if adapter.started {
                     return adapter.network_info().await;
                 }
@@ -351,7 +394,7 @@ where
     pub async fn ping(&self, host: core::net::Ipv4Addr) -> Result<Duration, SocketError> {
         loop {
             {
-                let mut adapter = self.adapter.lock().await;
+                let mut adapter = self.lock().await;
                 if adapter.joined {
                     return adapter.ping(host).await;
                 }
@@ -369,7 +412,7 @@ where
     /// is joined again. Open client sockets are not closed by the driver: do not use them.
     /// The driver stays off the network until you call [`EsWifi::rejoin`].
     pub async fn disconnect(&self) -> Result<(), SocketError> {
-        self.adapter.lock().await.disconnect().await
+        self.lock().await.disconnect().await
     }
 
     /// Ask `run` to reset the module and join the network again, for example after
@@ -391,7 +434,9 @@ where
     /// the driver sends `ip_config` again at each join (after [`EsWifi::rejoin`] and after a
     /// module reset). An invalid [`StaticIp`] gives `Join(InvalidIpConfig)`, and the driver
     /// sends nothing to the module. The module is then not reset: `scan`, `mac` and
-    /// `network_info` wait.
+    /// `network_info` wait. The same for an SSID that is not 1 to 32 bytes or has a control byte
+    /// (`InvalidSsid`), and a password of more than 64 bytes or with a control byte
+    /// (`InvalidPassword`; not checked for `Security::Open`).
     ///
     /// Do not drop the future: a drop in the middle of a close leaks the socket slot.
     pub async fn run(
@@ -407,6 +452,14 @@ where
             if ![s.ip, s.netmask, s.gateway, s.dns1].into_iter().chain(s.dns2).all(ok) {
                 return Err(Error::Join(JoinError::InvalidIpConfig));
             }
+        }
+        // A control byte (CR, LF) would end the command and start another one.
+        let bad = |s: &str| s.bytes().any(|b| b.is_ascii_control());
+        if !(1..=32).contains(&ssid.len()) || bad(ssid) {
+            return Err(Error::Join(JoinError::InvalidSsid));
+        }
+        if security != Security::Open && (psk.len() > 64 || bad(psk)) {
+            return Err(Error::Join(JoinError::InvalidPassword));
         }
         self.run_mode(Mode::Sta { ssid, psk, security, ip_config }).await
     }
@@ -436,7 +489,7 @@ where
     }
 
     async fn run_mode(&self, mode: Mode<'_>) -> Result<(), Error<B::Error>> {
-        self.reset_mode(mode).await?;
+        self.reset_mode(mode, false).await?;
         let mut last_check = Instant::now();
         loop {
             // A wedge or `rejoin`: reset first, so the sweeps send nothing to a dead module.
@@ -445,7 +498,7 @@ where
             }
             // A wake is lost when the channel is full, but the bits stay. Every wake sweeps them all.
             if self.stop_pending.get() != 0 {
-                let mut adapter = self.adapter.lock().await;
+                let mut adapter = self.lock().await;
                 self.stop_servers(&mut adapter).await;
             }
             for id in 0..4u8 {
@@ -482,9 +535,7 @@ where
         mode: Mode<'_>,
         last_check: &mut Instant,
     ) -> Result<(), Error<B::Error>> {
-        // Each reset covers a pending rejoin. A wedge before the lock is taken gives a second reset.
-        self.rejoin_pending.set(false);
-        let result = match self.reset_mode(mode).await {
+        let result = match self.reset_mode(mode, true).await {
             Err(Error::Join(e)) if self.link_check.get().is_some() => {
                 warn!("Join failed: {:?}", e);
                 Ok(())
@@ -497,7 +548,7 @@ where
 
     /// The last join failed, or the module says that it is not connected.
     async fn link_lost(&self) -> bool {
-        let mut adapter = self.adapter.lock().await;
+        let mut adapter = self.lock().await;
         // `CS` only after a join: not after `disconnect` (joined is false) or `wedged` (started is false).
         // No `CS` in AP mode: it is 0 when only the access point is on, so it would reset the module.
         adapter.join_failed
@@ -511,7 +562,7 @@ where
     async fn close_dropped(&self, id: u8) -> bool {
         let mut retries = 3;
         // One lock for all tries: a new owner must not get the freed slot between two tries.
-        let mut adapter = self.adapter.lock().await;
+        let mut adapter = self.lock().await;
         // Clear after the lock, so a dropped `run` keeps the bit. Clear before the close: when the
         // close frees the slot, a new owner can set the bit again.
         self.close_pending.set(self.close_pending.get() & !(1 << id));

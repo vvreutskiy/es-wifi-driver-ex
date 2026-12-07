@@ -70,7 +70,7 @@ where
         }
         loop {
             {
-                let mut adapter = self.adapter.lock().await;
+                let mut adapter = self.lock().await;
                 if adapter.joined {
                     return adapter.dns_lookup(host).await;
                 }

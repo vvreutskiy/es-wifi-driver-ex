@@ -104,7 +104,8 @@ async fn main(spawner: embassy_executor::Spawner) {
                     let mut buf = [0; 256];
                     // The read fails when the client has gone.
                     while let Ok(n) = socket.read(&mut buf).await {
-                        if socket.write_all(&buf[..n]).await.is_err() {
+                        // 0: the client closed the connection.
+                        if n == 0 || socket.write_all(&buf[..n]).await.is_err() {
                             break;
                         }
                     }

@@ -16,12 +16,18 @@ pub trait Bus {
     /// Error type of the bus.
     type Error: core::fmt::Debug;
 
-    /// Reset the module and wake it up.
-    async fn reset(&mut self);
+    /// Reset the module and wake it up. Returns an error when a pin fails.
+    async fn reset(&mut self) -> Result<(), Self::Error>;
 
     /// Read the 4 byte prompt that the module sends after a reset. Returns the length.
     /// Stuffing words are skipped. Returns an error after the ready timeout (`Pins`: `Timeout`).
     async fn read_prompt(&mut self, prompt: &mut [u8]) -> Result<usize, Self::Error>;
+
+    /// Returns `true` when the error means that the module does not answer (a timeout): the
+    /// driver then resets it. The default is `false`.
+    fn is_timeout(_error: &Self::Error) -> bool {
+        false
+    }
 
     /// Wait until the module is ready, then send the parts as one transfer.
     /// An odd number of bytes is padded with `\n`.
@@ -44,7 +50,9 @@ pub enum PinError<SPI, CS, READY> {
     Spi(SPI),
     /// Ready pin error
     Ready(READY),
-    /// The ready pin did not go high in time, or a reply had more than 8 KB that did not fit. The module may be dead: reset it.
+    /// The reset or wakeup pin failed. The pin error is dropped: the two pins have different error types.
+    Reset,
+    /// The ready pin did not go high in time, or a reply had more than 8 KB that did not fit. The module may be dead: the driver resets it.
     Timeout,
 }
 
@@ -124,16 +132,21 @@ where
 {
     type Error = BusErr<SPI, CS, READY>;
 
-    async fn reset(&mut self) {
-        self.reset.set_low().ok().unwrap();
+    fn is_timeout(error: &Self::Error) -> bool {
+        matches!(error, PinError::Timeout)
+    }
+
+    async fn reset(&mut self) -> Result<(), Self::Error> {
+        self.reset.set_low().map_err(|_| PinError::Reset)?;
         Timer::after(Duration::from_millis(50)).await;
-        self.reset.set_high().ok().unwrap();
+        self.reset.set_high().map_err(|_| PinError::Reset)?;
         Timer::after(Duration::from_millis(50)).await;
 
-        self.wakeup.set_low().ok().unwrap();
+        self.wakeup.set_low().map_err(|_| PinError::Reset)?;
         Timer::after(Duration::from_millis(50)).await;
-        self.wakeup.set_high().ok().unwrap();
+        self.wakeup.set_high().map_err(|_| PinError::Reset)?;
         Timer::after(Duration::from_millis(50)).await;
+        Ok(())
     }
 
     async fn read_prompt(&mut self, prompt: &mut [u8]) -> Result<usize, Self::Error> {

@@ -231,7 +231,10 @@ async fn echo(connection: &mut EsWifiSocket<'_, impl Bus>) -> Result<Option<usiz
     let mut received = 0;
     // The echo can arrive in several pieces.
     while received < expected {
-        received += connection.read(&mut rx[received..expected]).await?;
+        match connection.read(&mut rx[received..expected]).await? {
+            0 => return Err(SocketError::SocketClosed), // The peer closed before the full echo.
+            n => received += n,
+        }
     }
     Ok((rx[..expected] == MESSAGE[..expected]).then_some(received))
 }

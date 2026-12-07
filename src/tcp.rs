@@ -66,8 +66,7 @@ where
         };
 
         trace!("Writing {} and {} bytes", prefix.len(), data.len());
-        self.bus
-            .write(&[prefix, data])
+        self.write_bus(&[prefix, data])
             .await
             .map_err(|_| SocketError::WriteError)?;
 
@@ -153,7 +152,7 @@ where
             self.at(command!(8, "R3=1"), &mut response, err).await?;
 
             // The read command goes out alone: the reply is the data.
-            self.bus.write(&[b"R0\x0D\x0A"]).await.map_err(|_| {
+            self.write_bus(&[b"R0\x0D\x0A"]).await.map_err(|_| {
                 debug!("[{}] READ 4", handle);
                 SocketError::ReadError
             })?;
@@ -197,8 +196,8 @@ where
                 }
                 Ok((_, ReadResponse::Err)) => {
                     trace!("[{}] READ 9 ReadResponse::Err", handle);
-                    //      warn!("response raw data: {:02x}", response);
-                    Err(SocketError::ReadError)
+                    // `-1`: the peer closed (FIN), or the module has no such connection.
+                    Err(SocketError::SocketClosed)
                 }
                 _ => {
                     warn!("[{}] READ 9 parse error", handle);
