@@ -111,6 +111,10 @@ impl<B: Bus> DriverState<B> {
             // disable verbosity
             let mut resp = [0; 16];
             self.send_string(command!(8, "MT=1"), &mut resp).await?;
+            // The RESET pin resets only the module MCU: a stale Wi-Fi chip state made MQTT
+            // connects hang until a power cycle. `ZP=4,0` resets the chip (about 260 ms, RAM
+            // only). The module refuses it when joined, which it is not after a reset.
+            self.send_string(command!(8, "ZP=4,0"), &mut resp).await?;
             info!("eS-WiFi adapter is ready");
         }
 

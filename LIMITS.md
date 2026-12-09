@@ -35,7 +35,7 @@ C3.5.2.7). Each section tells what we checked. The README has a short list.
 * A TCP socket stays in the module after `CD` and a new join with the same IP address, but the driver treats all sockets as ended.
 * A TLS or TCP socket after `rejoin` or a reset gives `WriteError`, `ReadError`, `SocketClosed` or `Ok(0)` on read. Drop it: the drop sends no command, because the module has forgotten the slot.
 * On a home access point the join often failed 1 or 2 times before it worked (`Join(UnableToAssociate)`, 8 to 17 s per try; the first join after a reset in 5 of 11 runs). On a hostapd access point every join worked at the first try.
-* The module resets only its MCU on the RESET pin, not the Wi-Fi chip (firmware source). After a USB power cycle, 10 of 10 MQTT connects worked; before it, 8 of 10 hung, with a RESET-pin reset before each try in both runs (board, 2026-12-09). If MQTT connects or joins fail again and again, power-cycle the board.
+* The module resets only its MCU on the RESET pin, not the Wi-Fi chip (firmware source). After a USB power cycle, 10 of 10 MQTT connects worked; before it, 8 of 10 hung, with a RESET-pin reset before each try in both runs (board, 2026-12-09). The driver sends `ZP=4,0` (reset of the Wi-Fi chip, RAM only, about 260 ms) after each reset, before the join; it was safe on the board (13 of 13 OK, then join, MQTT, TLS and scan worked). If MQTT connects or joins still fail again and again, power-cycle the board.
 
 ## Access point mode
 
@@ -59,6 +59,7 @@ C3.5.2.7). Each section tells what we checked. The README has a short list.
 
 * `scan` works as soon as `run` has reset the module: before the join, after a failed join, and after `disconnect`. A scan takes about 2 s and holds the adapter lock. The order of the access points changes from scan to scan.
 * A reply of the module must fit in its 2048-byte output buffer. A longer reply blocks the module with no error (firmware source, not checked on the board). Scan replies were up to 1937 bytes on the board, so a scan with many access points can pass the limit. 2 of 30 scans directly after a reset got no reply; the driver then resets the module after the 60 s ready timeout.
+* The module keeps the scan results in a ring of a fixed size: 10 in one build, about 20 on this board (15 to 19 unique access points seen), with the same version string. A scan with exactly a multiple of the ring size can print no lines, so an empty `scan` result does not always mean that no access point is in range (firmware source). The `#nnn` number is a line number, not an index.
 * `ping` waits for the join. A ping to a host that does not answer returns `Timeout` after about 1 s. The first ping to a host can time out once: ping again.
 
 ## Network info and static IP

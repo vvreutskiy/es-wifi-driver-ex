@@ -91,7 +91,7 @@ fn sent(driver: &DriverState<Mock>) -> Vec<String> {
 
 #[test]
 fn start_resets_the_module_and_turns_off_verbose_mode() {
-    let mut driver = driver(&[OK]);
+    let mut driver = driver(&[OK, OK]);
     driver.joined = true;
     driver.ap = true;
     driver.udp_ports[1] = 8089;
@@ -105,7 +105,7 @@ fn start_resets_the_module_and_turns_off_verbose_mode() {
     assert!(driver.started);
     assert_eq!(driver.generation, 1);
     // An odd command is padded with a newline.
-    assert_eq!(sent(&driver), ["MT=1\r\n"]);
+    assert_eq!(sent(&driver), ["MT=1\r\n", "ZP=4,0\r\n"]);
 }
 
 #[test]
@@ -227,7 +227,7 @@ fn join_fails_when_the_module_rejects_the_security_type() {
 #[test]
 fn reset_joins_with_the_security_type() {
     let wifi = EsWifi::new(Mock {
-        replies: [OK, OK, OK, OK, OK, OK, JOINED]
+        replies: [OK, OK, OK, OK, OK, OK, OK, JOINED]
             .iter()
             .map(|reply| reply.to_vec())
             .collect(),
@@ -1883,8 +1883,8 @@ fn scan_works_after_a_failed_join() {
 #[test]
 fn scan_runs_between_the_start_and_the_join() {
     let wifi = EsWifi::new(Mock {
-        // MT=1, then the scan, then the join commands.
-        replies: [OK, F0_REPLY, OK, OK, OK, OK, OK, JOINED]
+        // MT=1 and ZP=4,0, then the scan, then the join commands.
+        replies: [OK, OK, F0_REPLY, OK, OK, OK, OK, OK, JOINED]
             .iter()
             .map(|reply| reply.to_vec())
             .collect(),
@@ -1900,7 +1900,7 @@ fn scan_runs_between_the_start_and_the_join() {
     assert!(reset.is_ok());
     assert_eq!(scan.unwrap().len(), 3);
     let sent = wifi_sent(&wifi);
-    assert_eq!(sent[..3], ["MT=1\r\n", "F0\r\n", "CB=2\r\n"]);
+    assert_eq!(sent[..4], ["MT=1\r\n", "ZP=4,0\r\n", "F0\r\n", "CB=2\r\n"]);
 }
 
 #[test]
@@ -2224,7 +2224,7 @@ fn tls_connect_sets_the_default_py_before_p6() {
 
 #[test]
 fn start_restores_the_py_cache() {
-    let mut driver = driver(&[OK]);
+    let mut driver = driver(&[OK, OK]);
     driver.py = 250;
 
     block_on(driver.start()).unwrap();
@@ -2556,11 +2556,11 @@ fn run_does_not_check_the_password_of_an_open_network() {
 
 #[test]
 fn run_sends_the_static_ip_on_every_join() {
-    // Each start sends MT=1; each join sends 4 credential commands and 6 IP commands, then C0.
-    let mut replies = vec![OK];
+    // Each start sends MT=1 and ZP=4,0; each join sends 4 credential commands and 6 IP commands, then C0.
+    let mut replies = vec![OK, OK];
     replies.extend([OK; 10]);
     replies.push(JOINED);
-    replies.push(OK);
+    replies.extend([OK; 2]);
     replies.extend([OK; 10]);
     replies.push(JOINED);
     let wifi = EsWifi::new(Mock::default());
@@ -3079,7 +3079,7 @@ fn close_keeps_another_mqtt_slot() {
 
 #[test]
 fn close_of_a_session_from_before_a_reset_sends_nothing() {
-    let mut driver = driver(&[OK]);
+    let mut driver = driver(&[OK, OK]);
     // The session is on slot 0, from generation 0.
     driver.socket_pool.try_open();
     driver.socket_pool.set_connected(0);
@@ -3357,7 +3357,7 @@ fn mqtt_connect_returns_open_error_when_all_slots_are_in_use() {
 fn a_session_from_before_a_reset_is_closed_without_a_command_and_a_new_one_works() {
     let wifi = joined_wifi(&[]);
     let session = mqtt_session(&wifi);
-    feed(&wifi, &[OK]);
+    feed(&wifi, &[OK, OK]);
     block_on(block_on(wifi.adapter.lock()).start()).unwrap();
     block_on(wifi.adapter.lock()).joined = true;
     drop(session);
@@ -3374,7 +3374,7 @@ fn a_session_from_before_a_reset_is_closed_without_a_command_and_a_new_one_works
 #[test]
 fn a_close_retry_does_not_hit_a_new_owner() {
     let wifi = joined_wifi(&[]);
-    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED]);
+    feed(&wifi, &[OK, OK, OK, OK, OK, OK, OK, JOINED]);
     let stack = &wifi;
 
     let result = within(
@@ -3406,7 +3406,7 @@ fn a_close_retry_does_not_hit_a_new_owner() {
 #[test]
 fn a_drop_with_a_full_channel_is_closed_by_run() {
     let wifi = joined_wifi(&[]);
-    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED]);
+    feed(&wifi, &[OK, OK, OK, OK, OK, OK, OK, JOINED]);
 
     let result = within(
         1000,
@@ -3437,7 +3437,7 @@ fn a_drop_with_a_full_channel_is_closed_by_run() {
 #[test]
 fn a_drop_while_run_waits_is_closed() {
     let wifi = joined_wifi(&[]);
-    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED]);
+    feed(&wifi, &[OK, OK, OK, OK, OK, OK, OK, JOINED]);
 
     let result = within(
         1000,
@@ -3462,7 +3462,7 @@ fn a_drop_while_run_waits_is_closed() {
 #[test]
 fn a_call_waits_for_the_reset_after_3_failed_closes() {
     let wifi = joined_wifi(&[]);
-    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED]);
+    feed(&wifi, &[OK, OK, OK, OK, OK, OK, OK, JOINED]);
     let stack = &wifi;
 
     let result = within(
@@ -3493,7 +3493,7 @@ fn a_call_waits_for_the_reset_after_3_failed_closes() {
 fn three_failed_closes_clear_the_mqtt_record() {
     let wifi = joined_wifi(&[]);
     // The join comes first: the session must be younger than the join, or its close sends nothing.
-    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED]);
+    feed(&wifi, &[OK, OK, OK, OK, OK, OK, OK, JOINED]);
     feed(&wifi, &mqtt_replies());
     feed(&wifi, &[ERROR, ERROR, ERROR]);
 
@@ -3528,7 +3528,7 @@ fn mqtt_connect_after_a_lost_close_works() {
     assert_eq!(wifi.close_pending.get(), 1);
     assert_eq!(block_on(wifi.adapter.lock()).mqtt, Some((0, 0)));
     // The join raises the generation, so the stale close sends nothing.
-    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED]);
+    feed(&wifi, &[OK, OK, OK, OK, OK, OK, OK, JOINED]);
     feed(&wifi, &mqtt_replies());
     let result = within(
         3000,
@@ -3605,7 +3605,7 @@ fn a_reset_frees_the_server_count() {
             adapter.socket_pool.try_open();
         }
         adapter.servers = 0b0111;
-        adapter.bus.replies.push_back(OK.to_vec());
+        adapter.bus.replies.extend([OK.to_vec(), OK.to_vec()]);
         block_on(adapter.start()).unwrap();
         adapter.joined = true;
         adapter.bus.replies.extend(std::iter::repeat_n(OK.to_vec(), 6));
@@ -3620,7 +3620,7 @@ fn a_reset_frees_the_server_count() {
 #[test]
 fn a_socket_dropped_after_a_reset_is_freed_without_commands() {
     let wifi = joined_wifi(&[]);
-    feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED]);
+    feed(&wifi, &[OK, OK, OK, OK, OK, OK, OK, JOINED]);
 
     let result = within(
         1000,
@@ -3631,7 +3631,7 @@ fn a_socket_dropped_after_a_reset_is_freed_without_commands() {
                 feed(&wifi, &[OK, OK, OK, OK, TCP_CONNECTED]);
                 let socket = wifi.connect("192.168.100.102:8088".parse().unwrap()).await.unwrap();
                 // The reset ends the socket in the module.
-                feed(&wifi, &[OK, OK, OK, OK, OK, OK, JOINED]);
+                feed(&wifi, &[OK, OK, OK, OK, OK, OK, OK, JOINED]);
                 wifi.rejoin().await;
                 Timer::after(Duration::from_millis(100)).await;
                 drop(socket);
@@ -3653,9 +3653,9 @@ const CS_UP: &[u8] = b"\r\n1\r\nOK\r\n> ";
 const CS_DOWN: &[u8] = b"\r\n0\r\nOK\r\n> ";
 const JOIN_FAILED: &[u8] = b"\r\n[JOIN   ] Failed\r\nERROR\r\n> ";
 
-/// The replies of one join: `MT`, `CB`, `C1`, `C2`, `C3`, `C4`, then `C0`.
-fn join_replies(last: &'static [u8]) -> [&'static [u8]; 7] {
-    [OK, OK, OK, OK, OK, OK, last]
+/// The replies of one join: `MT`, `ZP`, `CB`, `C1`, `C2`, `C3`, `C4`, then `C0`.
+fn join_replies(last: &'static [u8]) -> [&'static [u8]; 8] {
+    [OK, OK, OK, OK, OK, OK, OK, last]
 }
 
 fn count(wifi: &EsWifi<Mock>, command: &str) -> usize {
@@ -3771,8 +3771,8 @@ fn join_sends_the_join_retries_and_auto_connect() {
     let wifi = EsWifi::new(Mock::default());
     wifi.set_join_retries(5);
     wifi.set_auto_connect(true);
-    let mut replies = vec![OK, OK, OK, OK, OK, OK, OK, JOINED];
-    replies.extend([OK, OK, OK, OK, OK, OK, OK, JOINED]);
+    let mut replies = vec![OK, OK, OK, OK, OK, OK, OK, OK, JOINED];
+    replies.extend([OK, OK, OK, OK, OK, OK, OK, OK, JOINED]);
     feed(&wifi, &replies);
     block_on(wifi.rejoin());
 
@@ -3781,7 +3781,7 @@ fn join_sends_the_join_retries_and_auto_connect() {
     let sent = wifi_sent(&wifi);
     // The join order: CB, CC, then C1.
     let join: Vec<_> = sent.iter().map(String::as_str).collect();
-    assert_eq!(&join[1..4], ["CB=5\r\n", "CC=2\r\n", "C1=mynet\r\n"]);
+    assert_eq!(&join[2..5], ["CB=5\r\n", "CC=2\r\n", "C1=mynet\r\n"]);
     assert_eq!(count(&wifi, "CC=2"), 2);
     assert_eq!(count(&wifi, "CB=5"), 2);
 }
@@ -3806,7 +3806,7 @@ fn set_join_retries_cuts_the_value_to_1_and_10() {
 
         block_on(wifi.reset("mynet", "secret", Security::Wpa2, IpConfig::Dhcp)).unwrap();
 
-        assert_eq!(wifi_sent(&wifi)[1], command);
+        assert_eq!(wifi_sent(&wifi)[2], command);
     }
 }
 
@@ -3853,7 +3853,7 @@ const P6_CLOSED: &[u8] = b"\r\n\r\nOK\r\n> ";
 #[test]
 fn a_connect_that_waits_for_the_lock_across_a_reset_closes_with_p6() {
     let wifi = joined_wifi(&[]);
-    feed(&wifi, &[OK, OK, OK, OK, OK, TCP_CONNECTED]);
+    feed(&wifi, &[OK, OK, OK, OK, OK, OK, TCP_CONNECTED]);
 
     let (_, socket, _) = block_on(embassy_futures::join::join3(
         // It holds the lock: `connect` and the reset queue behind it, in this order.
@@ -3901,9 +3901,9 @@ fn a_disconnect_between_start_and_join_is_not_undone() {
 const AD_UP: &[u8] = b"\r\n[AP     ] SSID: es-ap  MAC: C4:7F:51:8D:17:83,6,192.168.10.1,255.255.255.0\r\n[WEB SVR] CSO Server started\r\n[JOIN   ] !DIRECTCONNECT,192.168.10.1\r\nOK\r\n> ";
 const AP: ApConfig = ApConfig { ssid: "es-ap", key: "testkey1", channel: 6 };
 
-/// The replies of one AP start: `MT`, `MS`, `AS`, `A1`, `A2`, `AC`, then `AD`.
-fn ap_replies(last: &'static [u8]) -> [&'static [u8]; 7] {
-    [OK, OK, OK, OK, OK, OK, last]
+/// The replies of one AP start: `MT`, `ZP`, `MS`, `AS`, `A1`, `A2`, `AC`, then `AD`.
+fn ap_replies(last: &'static [u8]) -> [&'static [u8]; 8] {
+    [OK, OK, OK, OK, OK, OK, OK, last]
 }
 
 #[test]
@@ -3915,7 +3915,7 @@ fn run_ap_starts_the_access_point() {
 
     assert_eq!(
         wifi_sent(&wifi),
-        ["MT=1\r\n", "MS=1\r\n", "AS=0,es-ap\r\n", "A1=3\r\n", "A2=testkey1\r", "AC=6\r\n", "AD\r\n"]
+        ["MT=1\r\n", "ZP=4,0\r\n", "MS=1\r\n", "AS=0,es-ap\r\n", "A1=3\r\n", "A2=testkey1\r", "AC=6\r\n", "AD\r\n"]
     );
     let adapter = block_on(wifi.adapter.lock());
     assert!(adapter.joined);
@@ -3945,9 +3945,9 @@ fn run_ap_takes_the_longest_ssid_and_key() {
         // An odd command is padded with a newline: 31 bytes give one, 32 do not.
         let pad = if n % 2 == 0 { "" } else { "\n" };
         let sent = wifi_sent(&wifi);
-        assert_eq!(sent[2], format!("AS=0,{ssid}\r{pad}"));
-        assert_eq!(sent[4], format!("A2={key}\r{pad}"));
-        assert_eq!(sent[5], "AC=13\r");
+        assert_eq!(sent[3], format!("AS=0,{ssid}\r{pad}"));
+        assert_eq!(sent[5], format!("A2={key}\r{pad}"));
+        assert_eq!(sent[6], "AC=13\r");
     }
 }
 
@@ -4319,8 +4319,8 @@ fn two_wedges_in_a_row_give_one_reset() {
 
 #[test]
 fn a_bus_timeout_in_the_reset_or_the_join_does_not_reset_again() {
-    // No reply for `MT=1`, then none for the join commands.
-    for replies in [&[][..], &[OK][..]] {
+    // No reply for `MT=1`, then none for `ZP=4,0`, then none for the join commands.
+    for replies in [&[][..], &[OK][..], &[OK, OK][..]] {
         let wifi = EsWifi::new(Mock { timeout: true, ..Mock::default() });
         wifi.set_link_check(Some(Duration::from_millis(50)));
         feed(&wifi, replies);
