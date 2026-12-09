@@ -149,6 +149,8 @@ async fn network_task(adapter: &'static WifiAdapter) {
                 adapter
                     .run_ap(ApConfig {
                         ssid,
+                        // AP_KEY is needed only when AP_SSID is set.
+                        #[allow(clippy::option_env_unwrap)]
                         key: option_env!("AP_KEY").expect("AP_KEY"),
                         channel: option_env!("AP_CHANNEL").unwrap_or("6").parse().expect("AP_CHANNEL"),
                     })

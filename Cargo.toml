@@ -8,7 +8,7 @@ description = "Async driver for the Inventek ES-WiFi (ISM43362) module, over SPI
 repository = "https://github.com/vvreutskiy/es-wifi-driver-ex"
 categories = ["embedded", "no-std", "network-programming"]
 keywords = ["wifi", "es-wifi", "iot"]
-include = ["src/**", "README.md", "LICENSE"]
+include = ["src/**", "README.md", "LIMITS.md", "LICENSE"]
 
 
 [dependencies]

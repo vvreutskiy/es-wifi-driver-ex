@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check line endings
+        run: |
+          if grep -rlI --include='*.rs' --include='*.toml' --include='*.md' -P '\x0D' . --exclude-dir=target --exclude-dir=.git; then
+            echo 'CR found in the files above'; exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Doc
+        run: cargo doc --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+      - name: Build with the log feature
+        run: cargo build --features log
+
+      - name: Build for the target
+        run: cargo build --no-default-features --features defmt --target thumbv7em-none-eabihf
+
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy and build the examples
+        run: |
+          for example in examples/*/; do
+            (cd "$example" && cp .env.example .env && cargo clippy --release --all-targets -- -D warnings && cargo build --release)
+          done
