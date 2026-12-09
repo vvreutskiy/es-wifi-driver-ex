@@ -26,6 +26,7 @@ where
         async {
             self.at(command!(8, "P0={}", handle), &mut response, err)
                 .await?;
+            self.default_r2(handle, err).await?;
             self.at(command!(8, "P1=0"), &mut response, err).await?;
             self.at(command!(32, "P3={}", remote.ip()), &mut response, err)
                 .await?;
@@ -186,7 +187,7 @@ where
             //trace!("{:02x}", response);
 
             match parser::parse_response(response) {
-                // A write saw the peer close: an empty reply is the end of the stream.
+                // A write or a read saw the peer close: an empty reply is the end of the stream.
                 Ok((_, ReadResponse::Ok(data))) if data.is_empty() && peer_closed => {
                     Err(SocketError::SocketClosed)
                 }
@@ -214,7 +215,9 @@ where
                 }
                 Ok((_, ReadResponse::Err)) => {
                     trace!("[{}] READ 9 ReadResponse::Err", handle);
-                    // `-1`: the peer closed (FIN), or the module has no such connection.
+                    // `-1`: the peer closed (FIN), or the module has no such connection. The module
+                    // gives `-1` once, then an empty OK: keep the close for the next read.
+                    self.peer_closed |= 1 << handle;
                     Err(SocketError::SocketClosed)
                 }
                 _ => {

@@ -39,8 +39,11 @@ pub(crate) struct DriverState<B: Bus> {
     pub(crate) stale: u8,
     /// Bit n: slot n is a TCP listener or a bound UDP socket. The module serves at most 3.
     pub(crate) servers: u8,
-    /// Bit n: a write saw the peer of slot n close (a fast `-1`). `socket` and `rearm` clear it.
+    /// Bit n: a write (a fast `-1`) or a read (`R0` gave `-1`) saw the peer of slot n close. `socket` and `rearm` clear it.
     pub(crate) peer_closed: u8,
+    /// Bit n: slot n has the short UDP and MQTT read timeout (`R2`). The module keeps `R2` on
+    /// the slot. A reset clears it.
+    pub(crate) short_r2: u8,
     /// The `CB` value of the next join.
     pub(crate) join_retries: u8,
     /// Send `CC=2` at the next join.
@@ -67,6 +70,7 @@ impl<B: Bus> DriverState<B> {
             stale: 0,
             servers: 0,
             peer_closed: 0,
+            short_r2: 0,
             join_retries: JOIN_RETRIES_DEFAULT,
             auto_connect: false,
             join_failed: false,
@@ -87,6 +91,7 @@ impl<B: Bus> DriverState<B> {
         self.stale = self.socket_pool.in_use();
         // A reset restores the default.
         self.py = PY_DEFAULT_MS;
+        self.short_r2 = 0;
         // `mqtt` stays: the module forgets the session, but the sweep in `run` must still close
         // the dropped session, and it sends nothing when the generation is old.
 
@@ -185,6 +190,16 @@ impl<B: Bus> DriverState<B> {
         unsafe { command.as_mut_vec() }.fill(0);
         core::hint::black_box(&command);
         result.map_err(|_| err)
+    }
+
+    /// Set the module default `R2` (5000 ms) on slot `handle` (selected with `P0`), when a UDP
+    /// or MQTT socket left the short read timeout on it.
+    pub(crate) async fn default_r2<E: Copy>(&mut self, handle: u8, err: E) -> Result<(), E> {
+        if self.short_r2 & (1 << handle) != 0 {
+            self.at_ok(command!(16, "R2=5000"), err).await?;
+            self.short_r2 &= !(1 << handle);
+        }
+        Ok(())
     }
 
     /// Send `PY` only when the module has another value. `PY` is one value for the whole module.

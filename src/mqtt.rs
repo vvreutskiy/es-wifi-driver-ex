@@ -129,6 +129,7 @@ where
             .at(command!(8, "P6=1"), &mut response, SocketError::Timeout)
             .await?;
         let result = if parser::mqtt_connected(reply) {
+            self.short_r2 |= 1 << handle;
             self.mqtt_ok(command!(16, "R2={}", READ_TIMEOUT_MS), err)
                 .await
         } else {

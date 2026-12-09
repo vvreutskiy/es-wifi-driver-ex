@@ -13,8 +13,6 @@
 - MQTT: the recovery after a broker failure is not reliable (2026-12-06). After a broker restart, a publish gave `WriteError` after 1.7 s in 1 of 3 runs, with no reset; the drop then hung on 2 close timeouts and the next `mqtt_connect` gave `Timeout` after 34 s (2 resets). With a TCP echo loop, the echo stopped for 60 to 76 s, and 1 of 2 runs did not recover in 150 s. A wrong password gave `ConnectError` after 12 s with no reset in 1 of 2 runs. A possible fix (not done, by decision): reset the module after every module-side error of `S3`, `R0` and `P6=1` in an MQTT session. First capture the raw replies after a broker restart.
 - A bus timeout during the join shows as `Join(InvalidSsid)` (the `CB` and `C1` errors map to it). Seen once on the board after the MCU was halted while the module was joined.
 - Link check: after `CS` says 0, the user can call `disconnect()` before `reset` takes the lock: the driver then joins. Not timed on the board.
-- `R2=100` stays on the slot, so a TCP socket that later takes the slot reads with a 100 ms timeout (src/tcp.rs never sends R2; consider sending R2 in TCP connect).
-- An RST that comes after the board read data gave `Ok(0)` once (172 ms), then the next `read` waited (no `Ok(0)` in 5 s) (board, 2026-12-07, one run). The rule is not known. Not reproduced in 3 raw-AT runs (2026-12-07): `R0` was always an empty OK.
 - A `listen` or bind future that is dropped while it waits for the `P5` reply leaves a module server with no `servers` bit.
 - 2 of about 125 DNS lookups on the hostapd network gave `DnsError` after 9.95 s; the next lookup worked. Cause not known.
 

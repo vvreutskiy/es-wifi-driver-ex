@@ -347,6 +347,17 @@ fn listen_sends_the_server_settings() {
 }
 
 #[test]
+fn listen_sets_the_default_r2_on_a_slot_with_the_short_r2() {
+    let mut driver = driver(&[OK, OK, OK, OK, OK, OK, OK]);
+    driver.short_r2 = 0b10;
+
+    block_on(driver.listen(1, 8080)).unwrap();
+
+    assert_eq!(&sent(&driver)[..3], ["P0=1\r\n", "R2=5000\r", "PK=1,3000\r"]);
+    assert_eq!(driver.short_r2, 0);
+}
+
+#[test]
 fn listen_stops_at_the_first_error() {
     let mut driver = driver(&[OK, OK, ERROR]);
 
@@ -849,6 +860,7 @@ fn udp_connect_sends_the_client_settings() {
             "R2=100\x0D\x0A"
         ]
     );
+    assert_eq!(block_on(wifi.adapter.lock()).short_r2, 1);
 }
 
 #[test]
@@ -1134,6 +1146,7 @@ fn udp_bind_sends_the_server_settings() {
             "R2=100\x0D\x0A"
         ]
     );
+    assert_eq!(block_on(wifi.adapter.lock()).short_r2, 1);
 }
 
 #[test]
@@ -1430,6 +1443,7 @@ fn udp_bind_after_a_dropped_server_stops_the_old_one_first() {
             "R2=100\x0D\x0A"
         ]
     );
+    assert_eq!(block_on(wifi.adapter.lock()).short_r2, 1);
 }
 
 #[test]
@@ -2771,6 +2785,7 @@ fn mqtt_connect_sends_the_settings() {
     let adapter = block_on(wifi.adapter.lock());
     assert!(adapter.socket_pool.is_connected(0));
     assert_eq!(adapter.mqtt, Some((0, 0)));
+    assert_eq!(adapter.short_r2, 1);
     assert!(wifi.mqtt_owned.get());
     drop(adapter);
     drop(session);
@@ -4225,6 +4240,31 @@ fn read_returns_end_of_stream_after_peer_close() {
     assert_eq!(within(1000, wifi.close_dropped(0)), Some(true));
     let sent = wifi_sent(&wifi);
     assert_eq!(&sent[sent.len() - 2..], ["P0=0\r\n", "P6=0\r\n"]);
+}
+
+#[test]
+fn read_keeps_end_of_stream_after_one_minus_one() {
+    use embedded_io_async::Read as _;
+    let wifi = joined_wifi(&[OK, OK, OK, OK, TCP_CONNECTED]);
+    let mut socket = block_on(wifi.connect("192.168.100.102:8088".parse().unwrap())).unwrap();
+    // The module gives `-1` once after a FIN, then an empty OK.
+    feed(&wifi, &[OK, OK, OK, ERROR, OK, OK, OK, PLAIN_OK]);
+    let mut buf = [0u8; 16];
+
+    assert_eq!(block_on(socket.read(&mut buf)).unwrap(), 0);
+    assert_eq!(within(1000, socket.read(&mut buf)).map(Result::unwrap), Some(0));
+}
+
+#[test]
+fn tcp_connect_sets_the_default_r2_on_a_slot_with_the_short_r2() {
+    let wifi = joined_wifi(&[OK, OK, OK, OK, OK, TCP_CONNECTED]);
+    block_on(wifi.adapter.lock()).short_r2 = 1;
+
+    let _socket = block_on(wifi.connect("192.168.100.102:8088".parse().unwrap())).unwrap();
+
+    let sent = wifi_sent(&wifi);
+    assert_eq!(&sent[..2], ["P0=0\r\n", "R2=5000\r"]);
+    assert_eq!(block_on(wifi.adapter.lock()).short_r2, 0);
 }
 
 #[test]

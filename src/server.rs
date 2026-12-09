@@ -14,6 +14,7 @@ where
     pub(crate) async fn listen(&mut self, handle: u8, port: u16) -> Result<(), SocketError> {
         let err = SocketError::ListenError;
         self.at_ok(command!(8, "P0={}", handle), err).await?;
+        self.default_r2(handle, err).await?;
         self.at_ok(command!(16, "PK=1,3000"), err).await?;
         self.at_ok(command!(8, "P1=0"), err).await?;
         self.at_ok(command!(8, "P8=6"), err).await?;

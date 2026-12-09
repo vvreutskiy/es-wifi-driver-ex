@@ -75,6 +75,7 @@ where
         if parser::udp_opened(reply) != Some(remote.port()) {
             return Err(err);
         }
+        self.short_r2 |= 1 << handle;
         self.at_ok(command!(16, "R2={}", READ_TIMEOUT_MS), err)
             .await
     }
@@ -113,6 +114,7 @@ where
         if !parser::udp_server_started(reply) {
             return Err(err);
         }
+        self.short_r2 |= 1 << handle;
         self.at_ok(command!(16, "R2={}", READ_TIMEOUT_MS), err)
             .await
     }
