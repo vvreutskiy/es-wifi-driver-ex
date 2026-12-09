@@ -259,7 +259,7 @@ where
         match parser::close_response(response) {
             Ok((_, CloseResponse::Ok)) => {
                 debug!("[{}] Connection closed", handle);
-                // Not before: after a failed close, `run` tries again, and a new session must wait.
+                // Only on OK: after a failed close, `run` decides if the session ended.
                 if mqtt_slot.is_some() {
                     self.mqtt = None;
                 }

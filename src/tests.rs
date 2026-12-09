@@ -3508,12 +3508,41 @@ fn a_call_waits_for_the_reset_after_3_failed_closes() {
 }
 
 #[test]
-fn three_failed_closes_clear_the_mqtt_record() {
+fn an_mqtt_close_error_frees_the_session_with_no_reset() {
     let wifi = joined_wifi(&[]);
     // The join comes first: the session must be younger than the join, or its close sends nothing.
-    feed(&wifi, &[OK, OK, OK, OK, OK, OK, OK, JOINED]);
+    feed(&wifi, &join_replies(JOINED));
     feed(&wifi, &mqtt_replies());
-    feed(&wifi, &[ERROR, ERROR, ERROR]);
+    feed(&wifi, &[OK, ERROR]);
+
+    let result = within(
+        3000,
+        select(
+            wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp),
+            async {
+                Timer::after(Duration::from_millis(100)).await;
+                let session = wifi.mqtt_connect(broker(), &mqtt_config()).await.unwrap();
+                drop(session);
+                Timer::after(Duration::from_millis(100)).await;
+                feed(&wifi, &mqtt_replies());
+                wifi.mqtt_connect(broker(), &mqtt_config()).await.map(|_| ())
+            },
+        ),
+    );
+
+    assert!(matches!(result, Some(Either::Second(Ok(())))));
+    assert_eq!(count(&wifi, "P6=0"), 1);
+    assert_eq!(block_on(wifi.adapter.lock()).bus.resets, 1);
+    assert!(block_on(wifi.adapter.lock()).mqtt.is_some());
+}
+
+#[test]
+fn an_mqtt_close_bus_error_resets_the_module() {
+    let wifi = joined_wifi(&[]);
+    feed(&wifi, &join_replies(JOINED));
+    feed(&wifi, &mqtt_replies());
+    // `P0` gets OK, and `P6=0` gets no reply.
+    feed(&wifi, &[OK]);
 
     let result = within(
         3000,
@@ -3528,9 +3557,43 @@ fn three_failed_closes_clear_the_mqtt_record() {
         ),
     );
 
-    // The reset fails: the mock has no reply left.
+    // The reset gets no reply either: the mock has no reply left.
     assert!(matches!(result, Some(Either::First(Err(_)))));
+    assert_eq!(block_on(wifi.adapter.lock()).bus.resets, 2);
     assert_eq!(block_on(wifi.adapter.lock()).mqtt, None);
+    assert_eq!(count(&wifi, "P6=0"), 1);
+    // One `P0=0` for the connect and one for the only close try. The slot is free after it.
+    assert_eq!(count(&wifi, "P0=0"), 2);
+    assert_eq!(block_on(wifi.adapter.lock()).socket_pool.in_use(), 0);
+}
+
+#[test]
+fn an_mqtt_close_bus_timeout_resets_the_module() {
+    let wifi = joined_wifi(&[]);
+    feed(&wifi, &join_replies(JOINED));
+    feed(&wifi, &mqtt_replies());
+    block_on(wifi.adapter.lock()).bus.timeout = true;
+
+    let result = within(
+        3000,
+        select(
+            wifi.run("mynet", "secret", Security::Wpa2, IpConfig::Dhcp),
+            async {
+                Timer::after(Duration::from_millis(100)).await;
+                let session = wifi.mqtt_connect(broker(), &mqtt_config()).await.unwrap();
+                drop(session);
+                Timer::after(Duration::from_millis(500)).await;
+            },
+        ),
+    );
+
+    assert!(matches!(result, Some(Either::First(Err(_)))));
+    assert_eq!(block_on(wifi.adapter.lock()).bus.resets, 2);
+    assert_eq!(block_on(wifi.adapter.lock()).mqtt, None);
+    assert_eq!(count(&wifi, "P6=0"), 0);
+    // One `P0=0` for the connect and one for the only close try. The slot is free after it.
+    assert_eq!(count(&wifi, "P0=0"), 2);
+    assert_eq!(block_on(wifi.adapter.lock()).socket_pool.in_use(), 0);
 }
 
 #[test]

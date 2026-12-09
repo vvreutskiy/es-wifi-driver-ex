@@ -476,8 +476,8 @@ where
     /// the first station gets 192.168.10.100. `dns` returns `DnsError` and `utc_time` returns
     /// `None` (not checked). [`EsWifi::link_up`] returns `Ok(false)`, and the link check sends no `CS`. The
     /// driver does not report stations. [`EsWifi::disconnect`] sends `AE`: stations and clients
-    /// get no message. [`EsWifi::rejoin`], a wedge and 3 failed closes reset the module and start
-    /// the access point again: all stations must join again.
+    /// get no message. [`EsWifi::rejoin`], a wedge, 3 failed closes and an MQTT close with no
+    /// reply reset the module and start the access point again: all stations must join again.
     ///
     /// To change to station mode, drop this future when no close is pending, then call
     /// [`EsWifi::run`]. Do not call `run` and `run_ap` at the same time. Do not drop the future
@@ -559,9 +559,9 @@ where
                 && matches!(adapter.link_up().await, Ok(false)))
     }
 
-    /// Close the dropped client on socket `id`, with 3 tries. Returns `false` when all failed.
+    /// Close the dropped client on socket `id`, with 3 tries (1 for MQTT). Returns `false` when a
+    /// reset must follow.
     async fn close_dropped(&self, id: u8) -> bool {
-        let mut retries = 3;
         // One lock for all tries: a new owner must not get the freed slot between two tries.
         let mut adapter = self.lock().await;
         // Clear after the lock, so a dropped `run` keeps the bit. Clear before the close: when the
@@ -572,11 +572,19 @@ where
         if !adapter.started {
             adapter.stale |= 1 << id;
         }
+        // Before the close: a close that works clears `mqtt`.
+        let mqtt = adapter.mqtt.is_some_and(|(slot, _)| slot == id);
+        let mut retries = if mqtt { 1 } else { 3 };
         while retries > 0 {
             match with_timeout(Duration::from_secs(10), adapter.close(id)).await {
                 Ok(r) => {
                     if let Err(e) = r {
                         warn!("Error closing connection {}: {:?}", id, e);
+                        // ERROR can follow an MQTT `P6=0` that worked: a reply means closed.
+                        if mqtt && adapter.socket_pool.in_use() & (1 << id) == 0 {
+                            adapter.mqtt = None;
+                            break;
+                        }
                         retries -= 1;
                     } else {
                         break;
@@ -596,6 +604,9 @@ where
         if retries == 0 {
             adapter.joined = false;
             adapter.started = false;
+            // The owner is gone: no later `close` frees the slot that a failed try left half closed.
+            adapter.socket_pool.close(id);
+            adapter.socket_pool.close(id);
             // The reset ends the session: `mqtt_connect` must not wait for it.
             if adapter.mqtt.is_some_and(|(slot, _)| slot == id) {
                 adapter.mqtt = None;

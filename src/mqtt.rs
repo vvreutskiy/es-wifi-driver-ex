@@ -290,7 +290,8 @@ where
 }
 
 /// An MQTT session. A publish has QoS 1 and no retain. The messages that arrive have QoS 0.
-/// Dropping the session disconnects it: `run` sends `P6=0`.
+/// Dropping the session disconnects it: `run` sends `P6=0` one time. An `ERROR` reply means closed;
+/// a bus error or a timeout resets the module.
 ///
 /// The module does not reconnect. When the broker goes away (a restart, for example), the
 /// module stops answering. The next call returns `Timeout` after 10 s, and the driver resets
