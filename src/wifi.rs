@@ -4,11 +4,18 @@ use crate::parser::{self, JoinResponse};
 use crate::transport::DriverState;
 use crate::{AccessPoint, IpConfig, MAX_ACCESS_POINTS, Security};
 use core::net::{IpAddr, Ipv4Addr};
-use embassy_time::Duration;
+use embassy_time::{Duration, with_timeout};
 
 /// The smallest `GT` value that is a time: 2023-11-14. Before the module has the time, `GT`
 /// sends its uptime in seconds, which reaches this value only after 53 years.
 const MIN_UTC_SECS: u64 = 1_700_000_000;
+
+/// A scan took up to 2.6 s on the board. A module that did not answer in 10 s never answered
+/// (spike 2026-12-09): only a reset recovers it.
+#[cfg(not(test))]
+const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const SCAN_TIMEOUT: Duration = Duration::from_millis(200);
 
 impl<B> DriverState<B>
 where
@@ -166,8 +173,14 @@ where
         let err = SocketError::ReadError;
         // The module sends about 80 bytes for each access point. The bus drops the rest.
         let mut response = [0u8; 2560];
-        let reply = self.at(command!(4, "F0"), &mut response, err).await?;
-        parser::f0_access_points(reply).ok_or(err)
+        let Ok(reply) =
+            with_timeout(SCAN_TIMEOUT, self.at(command!(4, "F0"), &mut response, err)).await
+        else {
+            // The lock guard resets the module: the dropped reply stays in it until then.
+            self.wedge = true;
+            return Err(SocketError::Timeout);
+        };
+        parser::f0_access_points(reply?).ok_or(err)
     }
 
     pub(crate) async fn ping(&mut self, host: Ipv4Addr) -> Result<Duration, SocketError> {

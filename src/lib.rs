@@ -326,7 +326,8 @@ where
     /// point is away), and for ever when `run` is not called. Other sockets wait while a scan runs. A
     /// reply of more than 2560 bytes (about 28 access points) is cut after its last complete
     /// line: a strong access point in the cut part is missing. Returns `ReadError` when the
-    /// command fails or the reply has a bad format.
+    /// command fails or the reply has a bad format. Returns `Timeout` when the module does not
+    /// answer in 10 s: `run` then resets the module and joins the network again.
     ///
     /// Do not drop the future: the reply stays in the module and corrupts the next command.
     pub async fn scan(&self) -> Result<heapless::Vec<AccessPoint, MAX_ACCESS_POINTS>, SocketError> {

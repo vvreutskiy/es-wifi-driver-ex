@@ -31,6 +31,8 @@ struct Mock {
     timeout: bool,
     /// How long `read` blocks (a real sleep, no yield): a stalled write takes time, a dead peer does not.
     delay: std::time::Duration,
+    /// When the replies run out, `read` never returns, as a module that does not answer.
+    hang: bool,
 }
 
 impl Bus for Mock {
@@ -63,6 +65,9 @@ impl Bus for Mock {
     async fn read(&mut self, response: &mut [u8]) -> Result<usize, bool> {
         if !self.delay.is_zero() {
             std::thread::sleep(self.delay);
+        }
+        if self.hang && self.replies.is_empty() {
+            core::future::pending::<()>().await;
         }
         let reply = self.replies.pop_front().ok_or(self.timeout)?;
         // Like the real bus: the bytes that do not fit are dropped.
@@ -1839,6 +1844,19 @@ fn scan_fails_on_a_bus_error() {
     let wifi = started_wifi(&[]);
 
     assert!(matches!(block_on(wifi.scan()), Err(SocketError::ReadError)));
+}
+
+#[test]
+fn scan_resets_the_module_when_the_module_does_not_answer() {
+    let wifi = started_wifi(&[]);
+    block_on(wifi.adapter.lock()).bus.hang = true;
+
+    let result = within(1000, wifi.scan());
+
+    assert!(matches!(result, Some(Err(SocketError::Timeout))));
+    assert!(wifi.rejoin_pending.get());
+    // New calls wait for the reset: no command goes to the module that does not answer.
+    assert!(!block_on(wifi.adapter.lock()).started);
 }
 
 #[test]

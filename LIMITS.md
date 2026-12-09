@@ -58,7 +58,7 @@ C3.5.2.7). Each section tells what we checked. The README has a short list.
 ## Scan and ping
 
 * `scan` works as soon as `run` has reset the module: before the join, after a failed join, and after `disconnect`. A scan takes about 2 s and holds the adapter lock. The order of the access points changes from scan to scan.
-* A reply of the module must fit in its 2048-byte output buffer. A longer reply blocks the module with no error (firmware source, not checked on the board). Scan replies were up to 1937 bytes on the board, so a scan with many access points can pass the limit. 2 of 30 scans directly after a reset got no reply; the driver then resets the module after the 60 s ready timeout.
+* A reply of the module must fit in its 2048-byte output buffer. A longer reply blocks the module with no error (firmware source, not checked on the board). Scan replies were up to 1937 bytes on the board, so a scan with many access points can pass the limit. 2 of 30 scans directly after a reset got no reply; `scan` then returns `Timeout` after 10 s, and the driver resets the module.
 * The module keeps the scan results in a ring of a fixed size: 10 in one build, about 20 on this board (15 to 19 unique access points seen), with the same version string. A scan with exactly a multiple of the ring size can print no lines, so an empty `scan` result does not always mean that no access point is in range (firmware source). The `#nnn` number is a line number, not an index.
 * `ping` waits for the join. A ping to a host that does not answer returns `Timeout` after about 1 s. The first ping to a host can time out once: ping again.
 
