@@ -41,7 +41,7 @@ The access points were a home access point and hostapd on an Orange Pi 5.
 | DNS lookup (`D0`) with a static IP | 0 of 60 lookups failed with a second DNS server; 4 of 90 failed without one |
 | TLS client (`tls_connect`) | TLS 1.2 to an ECDSA P-256 server; after `tls_connect_insecure`, the next `tls_connect` checks the server again |
 | MQTT client over TCP (publish, receive) | works with a Mosquitto broker; the recovery after a broker failure is not reliable |
-| Scan (`F0`) and ping (`T0` to `T3`) | a scan takes about 2 s, also before the join; a ping with no answer gives `Timeout` after about 1 s |
+| Scan (`F0`, `F3`) and ping (`T0` to `T3`) | a scan takes about 2 s, also before the join; with about 25 access points in range use `scan_channel`; a ping with no answer gives `Timeout` after about 1 s |
 | Static IP | 192.168.100.250 joined, did a TCP echo and answered pings |
 | Link loss (hostapd stopped, link check set to 10 s) | the link check saw the loss in 1 to 10 s; the driver joined again about 10 s later |
 | Write timeout (`PY`) | a stalled write gives `Timeout` about 0.2 s after the timeout |

@@ -1792,7 +1792,7 @@ fn ssids(aps: &[AccessPoint]) -> Vec<&str> {
 fn scan_sends_f0_and_returns_the_access_points() {
     let mut driver = driver(&[F0_REPLY]);
 
-    let aps = block_on(driver.scan()).unwrap();
+    let aps = block_on(driver.scan(None)).unwrap();
 
     assert_eq!(ssids(&aps), ["net-1", "", "net 3"]);
     assert_eq!(aps[0].bssid, [2, 0, 0, 0, 0, 1]);
@@ -1806,7 +1806,7 @@ fn scan_sends_f0_and_returns_the_access_points() {
 fn scan_returns_an_empty_list_when_there_is_no_access_point() {
     let mut driver = driver(&[F0_EMPTY]);
 
-    assert!(block_on(driver.scan()).unwrap().is_empty());
+    assert!(block_on(driver.scan(None)).unwrap().is_empty());
 }
 
 #[test]
@@ -1823,7 +1823,7 @@ fn scan_keeps_the_complete_lines_of_a_long_reply() {
     reply.extend(b"OK\x0D\x0A> ");
     let mut driver = driver(&[&reply]);
 
-    let aps = block_on(driver.scan()).unwrap();
+    let aps = block_on(driver.scan(None)).unwrap();
 
     assert_eq!(aps.len(), 10);
     assert!(!ssids(&aps).contains(&"net-39"));
@@ -1834,7 +1834,7 @@ fn scan_fails_on_an_error_reply() {
     let mut driver = driver(&[ERROR]);
 
     assert!(matches!(
-        block_on(driver.scan()),
+        block_on(driver.scan(None)),
         Err(SocketError::ReadError)
     ));
 }
@@ -1844,6 +1844,96 @@ fn scan_fails_on_a_bus_error() {
     let wifi = started_wifi(&[]);
 
     assert!(matches!(block_on(wifi.scan()), Err(SocketError::ReadError)));
+}
+
+#[test]
+fn scan_channel_filters_and_sets_the_filter_back() {
+    let wifi = started_wifi(&[OK, F0_REPLY, OK]);
+
+    let aps = block_on(wifi.scan_channel(6)).unwrap();
+
+    // The module also sends the access points of channels 9 and 1: the driver removes them.
+    assert_eq!(ssids(&aps), [""]);
+    assert_eq!(wifi_sent(&wifi), ["F3=6\x0D\x0A", "F0\x0D\x0A", "F3=0\x0D\x0A"]);
+    assert!(!wifi.rejoin_pending.get());
+}
+
+#[test]
+fn scan_channel_returns_an_empty_list_when_no_line_is_on_the_channel() {
+    let wifi = started_wifi(&[OK, F0_REPLY, OK]);
+
+    assert!(block_on(wifi.scan_channel(11)).unwrap().is_empty());
+    assert_eq!(wifi_sent(&wifi)[0], "F3=11\x0D");
+}
+
+#[test]
+fn scan_channel_refuses_a_channel_out_of_range_and_sends_nothing() {
+    // Not started: the check comes before the wait for the module.
+    let wifi = EsWifi::new(Mock::default());
+
+    for channel in [0, 14] {
+        assert!(matches!(
+            block_on(wifi.scan_channel(channel)),
+            Err(SocketError::ReadError)
+        ));
+    }
+    assert!(wifi_sent(&wifi).is_empty());
+}
+
+#[test]
+fn scan_channel_sets_the_filter_back_after_an_error_reply() {
+    let wifi = started_wifi(&[OK, ERROR, OK]);
+
+    assert!(matches!(
+        block_on(wifi.scan_channel(6)),
+        Err(SocketError::ReadError)
+    ));
+    assert_eq!(wifi_sent(&wifi)[2], "F3=0\x0D\x0A");
+    assert!(!wifi.rejoin_pending.get());
+}
+
+#[test]
+fn scan_channel_resets_the_module_when_the_filter_stays() {
+    // `F3=0` gets ERROR: only a reset clears the filter.
+    let wifi = started_wifi(&[OK, F0_REPLY, ERROR]);
+
+    assert_eq!(block_on(wifi.scan_channel(6)).unwrap().len(), 1);
+    assert!(wifi.rejoin_pending.get());
+    assert!(!block_on(wifi.adapter.lock()).started);
+}
+
+#[test]
+fn scan_channel_resets_the_module_when_f3_fails() {
+    let wifi = started_wifi(&[ERROR]);
+
+    assert!(matches!(
+        block_on(wifi.scan_channel(6)),
+        Err(SocketError::ReadError)
+    ));
+    assert_eq!(wifi_sent(&wifi), ["F3=6\x0D\x0A"]);
+    assert!(wifi.rejoin_pending.get());
+}
+
+#[test]
+fn scan_channel_sends_no_f3_0_after_a_bus_timeout() {
+    let wifi = started_wifi(&[OK]);
+    block_on(wifi.adapter.lock()).bus.timeout = true;
+
+    assert!(block_on(wifi.scan_channel(6)).is_err());
+    assert_eq!(wifi_sent(&wifi), ["F3=6\x0D\x0A", "F0\x0D\x0A"]);
+    assert!(wifi.rejoin_pending.get());
+}
+
+#[test]
+fn scan_channel_sends_no_f3_0_to_a_module_that_does_not_answer() {
+    let wifi = started_wifi(&[OK]);
+    block_on(wifi.adapter.lock()).bus.hang = true;
+
+    let result = within(1000, wifi.scan_channel(6));
+
+    assert!(matches!(result, Some(Err(SocketError::Timeout))));
+    assert_eq!(wifi_sent(&wifi), ["F3=6\x0D\x0A", "F0\x0D\x0A"]);
+    assert!(wifi.rejoin_pending.get());
 }
 
 #[test]

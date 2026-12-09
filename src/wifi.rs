@@ -167,10 +167,19 @@ where
         info.ok_or(err)
     }
 
+    /// Scan all channels, or only `channel` with the `F3` filter.
     pub(crate) async fn scan(
         &mut self,
+        channel: Option<u8>,
     ) -> Result<heapless::Vec<AccessPoint, MAX_ACCESS_POINTS>, SocketError> {
         let err = SocketError::ReadError;
+        if let Some(ch) = channel
+            && self.at_ok(command!(8, "F3={}", ch), err).await.is_err()
+        {
+            // The filter state is not known: a reset clears it.
+            self.wedge = true;
+            return Err(err);
+        }
         // The module sends about 80 bytes for each access point. The bus drops the rest.
         let mut response = [0u8; 2560];
         let Ok(reply) =
@@ -180,7 +189,13 @@ where
             self.wedge = true;
             return Err(SocketError::Timeout);
         };
-        parser::f0_access_points(reply?).ok_or(err)
+        let aps = reply.map(|reply| parser::f0_access_points(reply, channel));
+        // `F3` stays in RAM: without `F3=0`, the next plain scan finds only this channel.
+        if channel.is_some() && !self.wedge && self.at_ok(command!(8, "F3=0"), err).await.is_err() {
+            // A reset clears the filter.
+            self.wedge = true;
+        }
+        aps?.ok_or(err)
     }
 
     pub(crate) async fn ping(&mut self, host: Ipv4Addr) -> Result<Duration, SocketError> {

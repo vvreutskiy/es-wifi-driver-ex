@@ -332,8 +332,10 @@ pub(crate) fn d0_addr(reply: &[u8]) -> Option<Ipv4Addr> {
 ///
 /// A reply without the OK prompt was cut by the read buffer: its last, cut line is dropped.
 /// A neighbour can name its network `ERROR`, so only the end of the reply is checked.
+/// With `channel`, only the access points on that channel stay.
 pub(crate) fn f0_access_points(
     reply: &[u8],
+    channel: Option<u8>,
 ) -> Option<heapless::Vec<crate::AccessPoint, { crate::MAX_ACCESS_POINTS }>> {
     if reply.ends_with(b"ERROR\x0D\x0A> ") {
         return None;
@@ -349,6 +351,7 @@ pub(crate) fn f0_access_points(
         None => &rest[..rest.windows(2).rposition(|w| w == b"\x0D\x0A").unwrap_or(0)],
     };
     let mut any_line = false;
+    let mut any_ap = false;
     for line in lines.split(|b| *b == b'\x0A') {
         any_line |= !line.is_empty();
         // The last line has no CR: the end of the reply was cut off before it.
@@ -356,6 +359,11 @@ pub(crate) fn f0_access_points(
         let Some(ap) = f0_line(line) else {
             continue;
         };
+        any_ap = true;
+        // The `F3` filter lets some access points of other channels through (board).
+        if channel.is_some_and(|c| c != ap.channel) {
+            continue;
+        }
         // When the list is full, the new access point replaces the weakest one if it is stronger.
         if let Err(ap) = aps.push(ap)
             && let Some(weakest) = aps.iter_mut().min_by_key(|a| a.rssi)
@@ -365,7 +373,7 @@ pub(crate) fn f0_access_points(
         }
     }
     // Lines but no access point: a reply in another format, not an empty scan.
-    (!aps.is_empty() || !any_line).then_some(aps)
+    (any_ap || !any_line).then_some(aps)
 }
 
 /// Parse one line of the `F0` reply. The SSID is quoted and can contain commas and quotes, so
@@ -925,7 +933,7 @@ OK\x0D\x0A> ";
 
     #[test]
     fn test_f0_access_points() {
-        let aps = super::f0_access_points(F0_REPLY).unwrap();
+        let aps = super::f0_access_points(F0_REPLY, None).unwrap();
         assert_eq!(aps.len(), 5);
         assert_eq!(aps[0].ssid, "net-1");
         assert_eq!(aps[0].bssid, [2, 0, 0, 0, 0, 1]);
@@ -943,15 +951,15 @@ OK\x0D\x0A> ";
 
     #[test]
     fn test_f0_no_access_points() {
-        assert!(super::f0_access_points(F0_EMPTY).unwrap().is_empty());
+        assert!(super::f0_access_points(F0_EMPTY, None).unwrap().is_empty());
         let second_form = b"\x0D\x0A\x0D\x0AOK\x0D\x0A> ";
-        assert!(super::f0_access_points(second_form).unwrap().is_empty());
+        assert!(super::f0_access_points(second_form, None).unwrap().is_empty());
     }
 
     #[test]
     fn test_f0_ssid_with_comma_and_quote() {
         let reply = f0_reply(&[f0_line("a,b\"c", -60, "3")]);
-        let aps = super::f0_access_points(&reply).unwrap();
+        let aps = super::f0_access_points(&reply, None).unwrap();
         assert_eq!(aps[0].ssid, "a,b\"c");
         assert_eq!(aps[0].channel, 3);
     }
@@ -959,7 +967,7 @@ OK\x0D\x0A> ";
     #[test]
     fn test_f0_ssid_named_error() {
         let reply = f0_reply(&[f0_line("ERROR", -60, "3"), f0_line("TERROR-5G", -70, "4")]);
-        let aps = super::f0_access_points(&reply).unwrap();
+        let aps = super::f0_access_points(&reply, None).unwrap();
         assert_eq!(aps.len(), 2);
         assert_eq!(aps[0].ssid, "ERROR");
         assert_eq!(aps[1].ssid, "TERROR-5G");
@@ -979,17 +987,17 @@ OK\x0D\x0A> ";
             "no hash".to_string(),
             good,
         ]);
-        let aps = super::f0_access_points(&reply).unwrap();
+        let aps = super::f0_access_points(&reply, None).unwrap();
         assert_eq!(aps.len(), 1);
         assert_eq!(aps[0].ssid, "good");
     }
 
     #[test]
     fn test_f0_rejects_bad_replies() {
-        assert!(super::f0_access_points(b"\x0D\x0A-1\x0D\x0AERROR\x0D\x0A> ").is_none());
-        assert!(super::f0_access_points(&F0_REPLY[2..]).is_none());
-        assert!(super::f0_access_points(b"").is_none());
-        assert!(super::f0_access_points(b"\x0D\x0Agarbage\x0D\x0AOK\x0D\x0A> ").is_none());
+        assert!(super::f0_access_points(b"\x0D\x0A-1\x0D\x0AERROR\x0D\x0A> ", None).is_none());
+        assert!(super::f0_access_points(&F0_REPLY[2..], None).is_none());
+        assert!(super::f0_access_points(b"", None).is_none());
+        assert!(super::f0_access_points(b"\x0D\x0Agarbage\x0D\x0AOK\x0D\x0A> ", None).is_none());
     }
 
     #[test]
@@ -999,7 +1007,7 @@ OK\x0D\x0A> ";
         let mut reply = f0_reply(&lines);
         reply.truncate(reply.len() - b"OK\x0D\x0A> ".len());
         reply.extend(f0_line("cut", -60, "1").as_bytes());
-        let aps = super::f0_access_points(&reply).unwrap();
+        let aps = super::f0_access_points(&reply, None).unwrap();
         assert_eq!(aps.len(), 9);
         assert!(aps.iter().all(|ap| ap.ssid == "a"));
     }
@@ -1009,7 +1017,7 @@ OK\x0D\x0A> ";
         let lines: Vec<String> = (0..12)
             .map(|i| f0_line(&format!("net-{i}"), -90 + i, "3"))
             .collect();
-        let aps = super::f0_access_points(&f0_reply(&lines)).unwrap();
+        let aps = super::f0_access_points(&f0_reply(&lines), None).unwrap();
         assert_eq!(aps.len(), 10);
         // net-0 (-90) and net-1 (-89) are the weakest.
         let mut rssi: Vec<i16> = aps.iter().map(|ap| ap.rssi).collect();
@@ -1021,7 +1029,7 @@ OK\x0D\x0A> ";
     fn test_f0_keeps_a_strong_access_point_that_comes_last() {
         let mut lines: Vec<String> = (0..10).map(|i| f0_line("weak", -90 + i, "3")).collect();
         lines.push(f0_line("strong", -40, "3"));
-        let aps = super::f0_access_points(&f0_reply(&lines)).unwrap();
+        let aps = super::f0_access_points(&f0_reply(&lines), None).unwrap();
         assert_eq!(aps.len(), 10);
         assert!(aps.iter().any(|ap| ap.ssid == "strong"));
         assert!(!aps.iter().any(|ap| ap.rssi == -90));
