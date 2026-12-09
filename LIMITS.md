@@ -35,6 +35,7 @@ C3.5.2.7). Each section tells what we checked. The README has a short list.
 * A TCP socket stays in the module after `CD` and a new join with the same IP address, but the driver treats all sockets as ended.
 * A TLS or TCP socket after `rejoin` or a reset gives `WriteError`, `ReadError`, `SocketClosed` or `Ok(0)` on read. Drop it: the drop sends no command, because the module has forgotten the slot.
 * On a home access point the join often failed 1 or 2 times before it worked (`Join(UnableToAssociate)`, 8 to 17 s per try; the first join after a reset in 5 of 11 runs). On a hostapd access point every join worked at the first try.
+* The module resets only its MCU on the RESET pin, not the Wi-Fi chip (firmware source). After a USB power cycle, 10 of 10 MQTT connects worked; before it, 8 of 10 hung, with a RESET-pin reset before each try in both runs (board, 2026-12-09). If MQTT connects or joins fail again and again, power-cycle the board.
 
 ## Access point mode
 
@@ -127,12 +128,13 @@ Checked on the board (firmware C3.5.2.7):
 * No host name check: any server with a certificate from the CA passes. Use a private CA.
 * `tls_connect_insecure` sends `P9=0`: any server passes, also one with a self-signed certificate. It needs no credentials. `P9=0` does not stay in the module (checked on the board): the next `tls_connect` verifies again.
 * The server handshake must stay under about 1 KB: one leaf certificate, no chain.
-* A closed port hangs the module: it gave no reply in 90 s, with `PY=10000` and with `PY=3000` (board, 4 of 4). A server handshake of about 1 KB or more also hung. `tls_connect` returns `Timeout` after 10 s, and the driver resets the module and joins again. All sockets end.
+* A closed port hangs the module: it gave no reply in 90 to 100 s, with `PY=10000`, `PY=3000`, `S2=3000` and `S2=5000` (board, 9 of 9). No setting limits it. A server handshake of about 1 KB or more also hung. `tls_connect` returns `Timeout` after 10 s, and the driver resets the module and joins again. All sockets end.
 * Certificate sets 0 to 2 are write-once (OTP): a slot that holds a file cannot be written again or erased with an AT command. The driver uses set 3, which can be written again. To clear sets 0 to 2, re-flash a complete factory firmware image of the module with the [Inventek firmware updater](https://www.st.com/resource/en/utilities/inventek_fw_updater.zip) (images: <http://www.inventeksys.com/iwin/firmware/>). An incremental OTA update does not clear them. This is from Inventek user reports and the firmware source, and is not checked on this board.
 * `PE=3` shows the state of set 3: `0,0,0` means that the 3 files are there, `1,1,1` means empty. Set 3 stays after a module reset and after a power cycle (board, 3 of 3 each: `PE=3` gave `0,0,0`, and a verified TLS connect worked).
 * The client identity must be RSA-2048 (`BEGIN RSA PRIVATE KEY`), because the module needs a CA, a client certificate and a client key together. The server does not have to check them.
 * `set_tls_credentials` writes flash: call it only when the files change. An identical rewrite answers `Match`.
 * Each PEM has at most 1708 bytes. A PEM of 1842 bytes hangs the module.
+* The module limits for set 3 are 0x700 (1792) bytes for the CA, 0x5C8 (1480) bytes for the certificate and 0x6B8 (1720) bytes for the key (firmware source, not checked on the board). So a certificate of 1481 to 1708 bytes passes the driver check, and then the module rejects it.
 * The example's `tls/` files are dummies. `tls/client.key` is a public key that only satisfies the module; never use it for anything else. The dummy certificates are valid from 2026-12-07 to 2036-12-04. The module does not check the validity dates of the server certificate: an expired and a not-yet-valid server certificate both connected (board, C3.5.2.7). An expired CA was not tested.
 * Because the dates are not checked, a server key that leaked stays valid. To revoke it, make a new CA and write it again.
 
