@@ -1538,6 +1538,10 @@ fn set_tls_credentials_rejects_bad_pem_without_sending() {
     let wifi = EsWifi::new(Mock::default());
     let good = pem(20);
     let bad: [&[u8]; 3] = [&[], b"\x30\x82\x01\x00", &pem(crate::tls::MAX_PEM + 1)];
+    // A certificate over its own limit, in its own position.
+    let long_cert = pem(crate::tls::MAX_CERT + 1);
+    let result = within(300, wifi.set_tls_credentials(&good, &long_cert, &good));
+    assert!(matches!(result, Some(Err(SocketError::CertificateError))));
 
     for bad in bad {
         for position in 0..3 {
@@ -1558,8 +1562,9 @@ fn set_tls_credentials_rejects_bad_pem_without_sending() {
 fn set_tls_credentials_takes_the_largest_pem() {
     let wifi = joined_wifi(&[PLAIN_OK, PLAIN_OK, PLAIN_OK]);
     let big = pem(crate::tls::MAX_PEM);
+    let cert = pem(crate::tls::MAX_CERT);
 
-    block_on(wifi.set_tls_credentials(&big, &big, &big)).unwrap();
+    block_on(wifi.set_tls_credentials(&big, &cert, &big)).unwrap();
 
     let writes = block_on(wifi.adapter.lock()).bus.writes.clone();
     assert_eq!(writes.len(), 3);

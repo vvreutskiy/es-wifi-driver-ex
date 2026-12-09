@@ -14,10 +14,14 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// module until a reset. An RSA-2048 key PEM has about 1680 bytes.
 pub(crate) const MAX_PEM: usize = 1708;
 
-/// A PEM text of 1 to `MAX_PEM` bytes. A DER file would be written to the flash and fail only
-/// at connect.
-fn valid_pem(pem: &[u8]) -> bool {
-    pem.len() <= MAX_PEM && pem.starts_with(b"-----BEGIN ")
+/// The largest client certificate PEM: the module limit for set 3 is 0x5C8 bytes (firmware
+/// source). The module limits for the CA (0x700) and the key (0x6B8) are above `MAX_PEM`.
+pub(crate) const MAX_CERT: usize = 1480;
+
+/// A PEM text of 1 to `max` bytes. A DER file would be written to the flash and fail only at
+/// connect.
+fn valid_pem(pem: &[u8], max: usize) -> bool {
+    pem.len() <= max && pem.starts_with(b"-----BEGIN ")
 }
 
 impl<B> DriverState<B>
@@ -103,7 +107,7 @@ impl<B> EsWifi<B>
 where
     B: Bus,
 {
-    /// Store the TLS credentials in certificate set 3 of the module flash (command `PG`), for
+    /// Store the TLS credentials in certificate set 3 of the module (command `PG`), for
     /// [`EsWifi::tls_connect`]. Pass the PEM texts as they are, for example
     /// `include_bytes!("ca.pem")`: the driver adds the NUL that the module needs.
     ///
@@ -114,7 +118,8 @@ where
     /// - `key`: the key of `cert`. It must be RSA-2048 (`BEGIN RSA PRIVATE KEY`): an EC key makes
     ///   every connect fail. The server does not have to ask for the client certificate.
     ///
-    /// Each PEM has 1 to 1708 bytes and starts with `-----BEGIN `. A bad PEM returns
+    /// Each PEM starts with `-----BEGIN `. The CA and the key have 1 to 1708 bytes, and `cert`
+    /// has 1 to 1480 bytes (the module limit). A bad PEM returns
     /// `CertificateError` at once, also when the network is not joined, and nothing is sent.
     /// After that the call waits until `run` has joined the network. It stops at the first write
     /// that the module refuses and returns `CertificateError`; a bus failure returns `WriteError`.
@@ -125,8 +130,8 @@ where
     /// worked.
     ///
     /// Set 3 is the only set that can be written again: sets 0 to 2 are write-once. An identical
-    /// rewrite answers `Match`, but it is not known if the module then skips the flash write, so
-    /// call the function only when the files change. The certificates stay in the module after a reset.
+    /// rewrite answers `Match` and writes nothing (firmware source). The certificates stay in the
+    /// module after a reset and after a power cycle (checked on the board).
     ///
     /// The adapter is locked for the three writes (about 1.5 s). Do not drop the future (for
     /// example with `with_timeout`): the reply stays in the module and corrupts the next command.
@@ -138,7 +143,8 @@ where
     ) -> Result<(), SocketError> {
         // Check first: a bad PEM must not wait for the join and must not be sent.
         let pems = [(0u8, ca), (1, cert), (2, key)];
-        if !pems.iter().all(|&(_, pem)| valid_pem(pem)) {
+        let max = [MAX_PEM, MAX_CERT, MAX_PEM];
+        if !pems.iter().zip(max).all(|(&(_, pem), max)| valid_pem(pem, max)) {
             return Err(SocketError::CertificateError);
         }
         loop {

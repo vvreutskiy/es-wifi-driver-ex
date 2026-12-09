@@ -133,8 +133,8 @@ Checked on the board (firmware C3.5.2.7):
 * `PE=3` shows the state of set 3: `0,0,0` means that the 3 files are there, `1,1,1` means empty. Set 3 stays after a module reset and after a power cycle (board, 3 of 3 each: `PE=3` gave `0,0,0`, and a verified TLS connect worked).
 * The client identity must be RSA-2048 (`BEGIN RSA PRIVATE KEY`), because the module needs a CA, a client certificate and a client key together. The server does not have to check them.
 * `set_tls_credentials` writes flash: call it only when the files change. An identical rewrite answers `Match`.
-* Each PEM has at most 1708 bytes. A PEM of 1842 bytes hangs the module.
-* The module limits for set 3 are 0x700 (1792) bytes for the CA, 0x5C8 (1480) bytes for the certificate and 0x6B8 (1720) bytes for the key (firmware source, not checked on the board). So a certificate of 1481 to 1708 bytes passes the driver check, and then the module rejects it.
+* The CA and the key have at most 1708 bytes, and the client certificate at most 1480 bytes. A PEM of 1842 bytes hangs the module.
+* The module limits for set 3 are 0x700 (1792) bytes for the CA, 0x5C8 (1480) bytes for the certificate and 0x6B8 (1720) bytes for the key (firmware source, not checked on the board). The driver uses 1480 for the certificate. For the CA and the key, it keeps 1708, the largest size that worked on the board.
 * The example's `tls/` files are dummies. `tls/client.key` is a public key that only satisfies the module; never use it for anything else. The dummy certificates are valid from 2026-12-07 to 2036-12-04. The module does not check the validity dates of the server certificate: an expired and a not-yet-valid server certificate both connected (board, C3.5.2.7). An expired CA was not tested.
 * Because the dates are not checked, a server key that leaked stays valid. To revoke it, make a new CA and write it again.
 
