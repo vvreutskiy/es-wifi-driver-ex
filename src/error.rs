@@ -35,11 +35,11 @@ pub enum SocketError {
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum JoinError {
-    /// Invalid SSID. Also a bus failure on the commands `CB` and `C1`.
+    /// Invalid SSID. The driver sends nothing.
     InvalidSsid,
     /// Invalid passkey
     InvalidPassword,
-    /// Unknown error
+    /// Unknown error, also a bus failure on the commands `CB`, `CC` and `C1`
     Unknown,
     /// Error associating to AP
     UnableToAssociate,

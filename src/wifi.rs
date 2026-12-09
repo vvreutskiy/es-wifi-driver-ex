@@ -26,7 +26,7 @@ where
         self.at(
             command!(36, "CB={}", self.join_retries),
             &mut response,
-            JoinError::InvalidSsid,
+            JoinError::Unknown,
         )
         .await?;
         // After CB and before C1 (checked on the board). RAM only: a reset clears it.
@@ -36,7 +36,8 @@ where
         self.at(
             command!(36, "C1={}", ssid),
             &mut response,
-            JoinError::InvalidSsid,
+            // `run` checked the SSID, and the module rejects only a long one: this is the bus.
+            JoinError::Unknown,
         )
         .await?;
         if security != Security::Open {
