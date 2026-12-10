@@ -346,15 +346,17 @@ where
 
     /// Scan for the access points on one channel, 1 to 13 (commands `F3` and `F0`). The reply
     /// is shorter than the one of [`EsWifi::scan`], so it stays below the reply limit of the
-    /// module. A scan takes about 0.3 s. The driver sets the filter back with `F3=0`. Use a
-    /// channel with access points: on a channel with none, the module does not filter. The scan
-    /// then takes about 2 s and returns an empty list, or `Timeout` when the full reply is too
-    /// long (5 of 14 on the board).
+    /// module. A scan takes about 0.2 to 0.3 s, also on a channel with no access point. The
+    /// driver sets the filter back with `F3=0`. On channels 12 and 13 the module answers OK
+    /// but does not filter: the scan then takes about 2 s, the reply is the full list, and it
+    /// can be too long (`Timeout`, 5 of 14 on the board). So a loop over channels 1 to 11 is
+    /// safe, and channels 12 and 13 are not.
     ///
-    /// The module also sends some access points of other channels: the driver removes them.
-    /// Returns `ReadError` at once for a channel out of range, with no command sent. When `F3` or `F3=0` fails, the filter can stay, so `run`
-    /// resets the module and joins the network again (after `F3=0`, the result is still
-    /// returned). The other errors and the waits are the same as for [`EsWifi::scan`].
+    /// The module also sends some access points of the channels next to the asked one: the
+    /// driver removes them. Returns `ReadError` at once for a channel out of range, with no
+    /// command sent. When `F3` or `F3=0` fails, the filter can stay, so `run` resets the module
+    /// and joins the network again (after `F3=0`, the result is still returned). The other
+    /// errors and the waits are the same as for [`EsWifi::scan`].
     ///
     /// Do not drop the future: the reply stays in the module and corrupts the next command.
     pub async fn scan_channel(
