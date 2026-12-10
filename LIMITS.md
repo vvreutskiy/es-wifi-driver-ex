@@ -28,7 +28,7 @@ C3.5.2.7). Each section tells what we checked. The README has a short list.
 * `set_join_retries` sets `CB`. The module takes 1 to 10 and gives an error for 0 and 11, so the driver cuts the value to that range. The module default is 3 (the manual says 0 to 10 and 5; the board differs). The driver sends 2 by default. A failed try takes 6 to 10 s (a wrong SSID is slower): a failed join takes about 20 s with 2 tries, and about 42 s with 5.
 * `run` checks the link every 30 s (`set_link_check`, `None` turns it off; call it before `run`). It sends `CS` only when the network is joined, so there is no check after `disconnect`. When the module says "not connected", `run` resets the module and joins again. All sockets end. A `CS` that fails is not "not connected", but a bus `Timeout` of `CS` resets the module.
 * A bus `Timeout` after `disconnect` resets the module and joins again.
-* A failed first join returns the error from `run`. After that, a failed join (after `rejoin`, a lost link, 3 failed closes or an MQTT close with no reply) does not return when the link check is on: `run` tries again at each check, as long as the access point is away. With the check off, the error returns as before. A bus failure always returns. A call to `disconnect` stops the retries until `rejoin`.
+* A failed first join returns the error from `run`. After that, a failed join (after `rejoin`, a lost link, 3 failed closes, a server stop with no reply or an MQTT close with no reply) does not return when the link check is on: `run` tries again at each check, as long as the access point is away. With the check off, the error returns as before. A bus failure always returns. A call to `disconnect` stops the retries until `rejoin`.
 * A failed join holds the adapter lock for about 20 s. While the access point is away, the lock is busy for that time at each check. `connect`, `tls_connect` and `listen` wait without an error until a join works, and `scan` waits for the join try to end.
 * `set_auto_connect` sends `CC=2` at each join, after `CB` and before `C1`. The values of the module are: 0 off, 1 join at power-up and reset (needs `Z1`, so nothing in RAM: not used), 2 auto-reconnect, 3 both. `CC` is in RAM only, and a reset clears it. The driver never sends `Z1`.
 * Checked on the board: `CC=2` does not make the module join again after `CD`, the driver join after it works, and there is no double join. On a real loss of the access point (hostapd on opi5, link check 10 s), the module did not join again by itself. The link check saw the loss in 1 to 10 s, and the driver joined again about 10 s later. While the access point was away, each failed join took about 21 s (`CB=2`), and `run` did not return. If the module joins again before the next link check, `CS` says connected and the driver does nothing: the old sockets work when the IP address is the same, and fail when it is not. Drop sockets on errors.
@@ -47,7 +47,7 @@ C3.5.2.7). Each section tells what we checked. The README has a short list.
 * A station joins in 3 to 20 s.
 * `disconnect` sends `AE` (about 280 ms). A station and a client get no message: a station shows "connected" for about 30 s. After `AE`, a live server keeps its client in the module. `rejoin` resets the module and starts the access point again.
 * The link check sends no `CS` in AP mode, because `CS` is 0 when only the access point is on. `link_up` gives `Ok(false)`.
-* A wedge, a `rejoin`, 3 failed closes and an MQTT close with no reply reset the module and start the access point again. Every station must join again.
+* A wedge, a `rejoin`, 3 failed closes, a server stop with no reply and an MQTT close with no reply reset the module and start the access point again. Every station must join again.
 * `dns` returns `DnsError`. `utc_time` has no time (not checked). `network_info` shows the SSID `!DIRECTCONNECT` and 192.168.10.1. `scan` works (about 2.6 s).
 * To change to station mode, drop the `run_ap` future when no close is pending, then call `run`. `run` resets the module first.
 * The driver sends `MS=1`, so the module sends no station join message. The driver does not report stations. `AR` gives the connected stations, and `AA` is only the DHCP list.
@@ -118,6 +118,7 @@ Checked on the board with firmware C3.5.2.7:
 * `P7` (the request TCP loop) does not give more clients at the same time. `P5=1` and then `P7=1` before the first client stops the module until a reset. The driver does not use `P7`.
 * To serve several clients at the same time, call `listen` on different ports. At most 3 servers (TCP listeners and bound UDP sockets together). The 4th `listen` or bind returns `OpenError` and sends no command. With 4 servers, `S3` times out on all server sockets (board). The 4th slot works as a TCP client.
 * Two servers on the same port are not possible: the second `listen` returns `ListenError`.
+* A `listen` or bind future that is dropped while its commands run, and a stop of a dropped server with no reply in 10 s, reset the module. All sockets end.
 
 ## TLS limits
 

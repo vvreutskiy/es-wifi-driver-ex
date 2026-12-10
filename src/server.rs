@@ -13,13 +13,19 @@ where
 {
     pub(crate) async fn listen(&mut self, handle: u8, port: u16) -> Result<(), SocketError> {
         let err = SocketError::ListenError;
-        self.at_ok(command!(8, "P0={}", handle), err).await?;
-        self.default_r2(handle, err).await?;
-        self.at_ok(command!(16, "PK=1,3000"), err).await?;
-        self.at_ok(command!(8, "P1=0"), err).await?;
-        self.at_ok(command!(8, "P8=6"), err).await?;
-        self.at_ok(command!(16, "P2={}", port), err).await?;
-        self.at_ok(command!(8, "P5=11"), err).await
+        self.cut = Some(handle);
+        let result = async {
+            self.at_ok(command!(8, "P0={}", handle), err).await?;
+            self.default_r2(handle, err).await?;
+            self.at_ok(command!(16, "PK=1,3000"), err).await?;
+            self.at_ok(command!(8, "P1=0"), err).await?;
+            self.at_ok(command!(8, "P8=6"), err).await?;
+            self.at_ok(command!(16, "P2={}", port), err).await?;
+            self.at_ok(command!(8, "P5=11"), err).await
+        }
+        .await;
+        self.cut = None;
+        result
     }
 
     /// Return the address of the client, when one is connected.
@@ -54,6 +60,7 @@ where
         // A reset ended the server in the module: send nothing to the dead slot.
         let stale = self.stale & (1 << handle) != 0;
         self.stale &= !(1 << handle);
+        self.cut = Some(handle);
         let stopped = async {
             if stale {
                 return Ok(());
@@ -62,6 +69,7 @@ where
             self.at_ok(command!(8, "P5=0"), err).await
         }
         .await;
+        self.cut = None;
         if stopped.is_err() {
             debug!("[{}] Error stopping the server", handle);
         }
@@ -71,19 +79,32 @@ where
     }
 }
 
+/// A stop with no reply in this time resets the module.
+#[cfg(not(test))]
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const STOP_TIMEOUT: Duration = Duration::from_millis(200);
+
 impl<B> EsWifi<B>
 where
     B: Bus,
 {
     /// Stop the servers whose listener was dropped. A new `listen` must run it first,
     /// because the module has one server task and the old one would block the new one.
+    /// A stop with no reply in 10 s resets the module.
     pub(crate) async fn stop_servers(&self, adapter: &mut DriverState<B>) {
         for handle in 0..4u8 {
             if self.stop_pending.get() & (1 << handle) != 0 {
                 self.stop_pending
                     .set(self.stop_pending.get() & !(1 << handle));
-                // One attempt: the module frees the listener on its own at the next reset.
-                let _ = with_timeout(Duration::from_secs(10), adapter.stop_server(handle)).await;
+                // Only `wedged` gets here with `started == false`: the reset ends the servers.
+                if !adapter.started {
+                    adapter.stale |= 1 << handle;
+                }
+                if with_timeout(STOP_TIMEOUT, adapter.stop_server(handle)).await.is_err() {
+                    // `cut` stays: the lock guard frees the slot and resets the module.
+                    return;
+                }
             }
         }
     }
@@ -97,6 +118,7 @@ where
     /// connect and wait in a queue of up to 6 (`P8=6`). The next `accept` gets the oldest one.
     ///
     /// Waits until `run` has joined the network. Wrap the call in `with_timeout` to limit that wait.
+    /// A drop of the future while the commands run resets the module.
     /// Returns `OpenError` when the 4 socket slots are in use, or when 3 servers (TCP listeners
     /// and bound UDP sockets together) already run: with a 4th, `S3` times out on all server sockets.
     pub async fn listen(&self, port: u16) -> Result<EsWifiListener<'_, B>, SocketError> {
@@ -105,6 +127,10 @@ where
                 let mut adapter = self.lock().await;
                 if adapter.joined {
                     self.stop_servers(&mut adapter).await;
+                    // A stop timed out: wait for the reset.
+                    if adapter.cut.is_some() {
+                        continue;
+                    }
                     // A reset ended the stale servers in the module.
                     if (adapter.servers & !adapter.stale).count_ones() >= 3 {
                         return Err(SocketError::OpenError);

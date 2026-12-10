@@ -71,6 +71,12 @@ impl<B: Bus> core::ops::DerefMut for Guard<'_, B> {
 
 impl<B: Bus> Drop for Guard<'_, B> {
     fn drop(&mut self) {
+        if let Some(h) = self.guard.cut.take() {
+            // Open -> HalfClosed -> Closed
+            self.guard.socket_pool.close(h);
+            self.guard.socket_pool.close(h);
+            self.guard.wedge = true;
+        }
         // Clear the flag: a task that waits for the lock must not reset the module again.
         if core::mem::take(&mut self.guard.wedge) {
             self.wifi.wedged(&mut self.guard);
@@ -510,8 +516,9 @@ where
     /// the first station gets 192.168.10.100. `dns` returns `DnsError` and `utc_time` returns
     /// `None` (not checked). [`EsWifi::link_up`] returns `Ok(false)`, and the link check sends no `CS`. The
     /// driver does not report stations. [`EsWifi::disconnect`] sends `AE`: stations and clients
-    /// get no message. [`EsWifi::rejoin`], a wedge, 3 failed closes and an MQTT close with no
-    /// reply reset the module and start the access point again: all stations must join again.
+    /// get no message. [`EsWifi::rejoin`], a wedge, 3 failed closes, a server stop with no reply
+    /// and an MQTT close with no reply reset the module and start the access point again: all
+    /// stations must join again.
     ///
     /// To change to station mode, drop this future when no close is pending, then call
     /// [`EsWifi::run`]. Do not call `run` and `run_ap` at the same time. Do not drop the future

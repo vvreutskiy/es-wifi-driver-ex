@@ -91,7 +91,8 @@ where
             return Err(SocketError::OpenError);
         }
         let handle = self.socket()?;
-        match self.udp_server_setup(handle, port).await {
+        self.cut = Some(handle);
+        let result = match self.udp_server_setup(handle, port).await {
             Ok(()) => {
                 self.udp_ports[handle as usize] = port;
                 self.servers |= 1 << handle;
@@ -101,7 +102,9 @@ where
                 self.stop_server(handle).await;
                 Err(e)
             }
-        }
+        };
+        self.cut = None;
+        result
     }
 
     async fn udp_server_setup(&mut self, handle: u8, port: u16) -> Result<(), SocketError> {
@@ -191,6 +194,10 @@ where
                 if adapter.joined {
                     // The module has one server task: stop the dropped servers first.
                     self.stop_servers(&mut adapter).await;
+                    // A stop timed out: wait for the reset.
+                    if adapter.cut.is_some() {
+                        continue;
+                    }
                     break (adapter.udp_bind(port).await?, adapter.generation);
                 }
             }

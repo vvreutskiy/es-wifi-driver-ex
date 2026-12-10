@@ -54,6 +54,9 @@ pub(crate) struct DriverState<B: Bus> {
     pub(crate) ap: bool,
     /// The bus had a timeout: the module may not answer. The lock guard resets it when it drops.
     pub(crate) wedge: bool,
+    /// The slot of a listen, bind or server stop whose commands run. A drop of the future then
+    /// leaves a reply in the module: the lock guard frees the slot and resets the module.
+    pub(crate) cut: Option<u8>,
 }
 
 impl<B: Bus> DriverState<B> {
@@ -76,6 +79,7 @@ impl<B: Bus> DriverState<B> {
             join_failed: false,
             ap: false,
             wedge: false,
+            cut: None,
         }
     }
 

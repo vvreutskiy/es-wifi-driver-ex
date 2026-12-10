@@ -1263,6 +1263,7 @@ fn udp_connect_frees_the_slot_when_the_close_runs_dry() {
 #[test]
 fn udp_bind_keeps_the_port_and_refuses_a_second_use() {
     let wifi = joined_wifi(&[]);
+    block_on(wifi.adapter.lock()).started = true;
     let server = udp_server(&wifi);
     let stack = &wifi;
     assert_eq!(block_on(wifi.adapter.lock()).udp_ports, [8091, 0, 0, 0]);
@@ -1424,6 +1425,7 @@ fn udp_drop_frees_the_slot_the_right_way() {
 #[test]
 fn udp_bind_after_a_dropped_server_stops_the_old_one_first() {
     let wifi = joined_wifi(&[]);
+    block_on(wifi.adapter.lock()).started = true;
     drop(udp_server(&wifi));
     // The reply of P5=0 on a UDP server is not "OK" alone.
     feed(&wifi, &[OK, UDP_KILLED, OK, OK, OK, UDP_SERVER, OK]);
@@ -4265,6 +4267,97 @@ fn a_pending_mqtt_close_after_a_wedge_frees_the_session() {
 
     assert_eq!(wifi_sent(&wifi).len(), 15);
     assert_eq!(block_on(wifi.adapter.lock()).mqtt, None);
+}
+
+#[test]
+fn a_pending_stop_after_a_wedge_sends_no_command() {
+    let wifi = joined_wifi(&[]);
+    block_on(wifi.adapter.lock()).started = true;
+    let server = udp_server(&wifi);
+    wifi.wedged(&mut block_on(wifi.adapter.lock()));
+    drop(server);
+
+    let result = within(1000, async {
+        let mut adapter = wifi.adapter.lock().await;
+        wifi.stop_servers(&mut adapter).await;
+    });
+
+    assert!(result.is_some());
+    assert_eq!(wifi_sent(&wifi).len(), 5);
+    assert_eq!(wifi.stop_pending.get(), 0);
+    assert_eq!(block_on(wifi.adapter.lock()).servers, 0);
+    assert_eq!(block_on(wifi.adapter.lock()).socket_pool.try_open(), Some(0));
+}
+
+#[test]
+fn a_stop_server_with_no_reply_resets_the_module() {
+    let wifi = joined_wifi(&[]);
+    block_on(wifi.adapter.lock()).started = true;
+    drop(udp_server(&wifi));
+    assert!(matches!(wifi.control.try_receive(), Ok(Control::Sweep)));
+    block_on(wifi.adapter.lock()).bus.hang = true;
+
+    let result = within(1000, async {
+        let mut adapter = wifi.lock().await;
+        wifi.stop_servers(&mut adapter).await;
+    });
+
+    assert!(result.is_some());
+    assert!(wifi.rejoin_pending.get());
+    assert!(!block_on(wifi.adapter.lock()).joined);
+    assert_eq!(wifi_sent(&wifi).last().unwrap(), "P0=0\x0D\x0A");
+    assert_eq!(block_on(wifi.adapter.lock()).socket_pool.try_open(), Some(0));
+    assert_eq!(block_on(wifi.adapter.lock()).servers, 0);
+    assert_eq!(wifi.stop_pending.get(), 0);
+}
+
+#[test]
+fn a_listen_after_a_stop_with_no_reply_waits_for_the_reset() {
+    let wifi = joined_wifi(&[]);
+    block_on(wifi.adapter.lock()).started = true;
+    drop(udp_server(&wifi));
+    assert!(matches!(wifi.control.try_receive(), Ok(Control::Sweep)));
+    block_on(wifi.adapter.lock()).bus.hang = true;
+
+    let result = within(600, wifi.listen(8080));
+
+    assert!(result.is_none());
+    assert_eq!(wifi_sent(&wifi).last().unwrap(), "P0=0\x0D\x0A");
+    assert!(wifi.rejoin_pending.get());
+    assert_eq!(count(&wifi, "P2=8080"), 0);
+    assert_eq!(count(&wifi, "P5=11"), 0);
+}
+
+#[test]
+fn a_udp_bind_dropped_at_p5_frees_the_slot_and_resets() {
+    let wifi = joined_wifi(&[OK, OK, OK]);
+    block_on(wifi.adapter.lock()).started = true;
+    block_on(wifi.adapter.lock()).bus.hang = true;
+
+    let result = within(300, UdpStack::bind_single(&&wifi, "0.0.0.0:8091".parse().unwrap()));
+
+    assert!(result.is_none());
+    assert_eq!(wifi_sent(&wifi).last().unwrap(), "P5=1\x0D\x0A");
+    assert!(wifi.rejoin_pending.get());
+    assert!(!block_on(wifi.adapter.lock()).joined);
+    assert_eq!(block_on(wifi.adapter.lock()).socket_pool.try_open(), Some(0));
+    assert_eq!(block_on(wifi.adapter.lock()).servers, 0);
+}
+
+#[test]
+fn a_listen_dropped_at_p5_frees_the_slot_and_resets() {
+    let wifi = joined_wifi(&[OK, OK, OK, OK, OK]);
+    block_on(wifi.adapter.lock()).started = true;
+    block_on(wifi.adapter.lock()).bus.hang = true;
+
+    let result = within(300, wifi.listen(8080));
+
+    assert!(result.is_none());
+    assert_eq!(wifi_sent(&wifi).last().unwrap(), "P5=11\x0D");
+    assert!(wifi.rejoin_pending.get());
+    assert!(!block_on(wifi.adapter.lock()).joined);
+    assert_eq!(block_on(wifi.adapter.lock()).socket_pool.try_open(), Some(0));
+    assert_eq!(block_on(wifi.adapter.lock()).servers, 0);
 }
 
 #[test]
