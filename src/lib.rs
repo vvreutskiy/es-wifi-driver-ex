@@ -344,29 +344,65 @@ where
         self.scan_on(None).await
     }
 
-    /// Scan for the access points on one channel, 1 to 13 (commands `F3` and `F0`). The reply
+    /// Scan for the access points on one channel, 1 to 11 (commands `F3` and `F0`). The reply
     /// is shorter than the one of [`EsWifi::scan`], so it stays below the reply limit of the
     /// module. A scan takes about 0.2 to 0.3 s, also on a channel with no access point. The
-    /// driver sets the filter back with `F3=0`. On channels 12 and 13 the module answers OK
-    /// but does not filter: the scan then takes about 2 s, the reply is the full list, and it
-    /// can be too long (`Timeout`, 5 of 14 on the board). So a loop over channels 1 to 11 is
-    /// safe, and channels 12 and 13 are not.
+    /// driver sets the filter back with `F3=0`. Channels 12 to 14 are not valid with the
+    /// default country `ww` (firmware source): the module then does a full scan of about 2 s,
+    /// and it can hang when the reply is too long (`Timeout`, 5 of 14 on the board). So they
+    /// give `ReadError`.
     ///
-    /// The module also sends some access points of the channels next to the asked one: the
-    /// driver removes them. Returns `ReadError` at once for a channel out of range, with no
-    /// command sent. When `F3` or `F3=0` fails, the filter can stay, so `run` resets the module
-    /// and joins the network again (after `F3=0`, the result is still returned). The other
-    /// errors and the waits are the same as for [`EsWifi::scan`].
+    /// The module also sends access points of the channels next to the asked one. They are real
+    /// access points on other channels (firmware source): the driver removes them. Returns `ReadError` at once
+    /// for a channel out of range, with no command sent. When `F3` or `F3=0` fails, the filter
+    /// can stay, so `run` resets the module and joins the network again (after `F3=0`, the
+    /// result is still returned). The other errors and the waits are the same as for
+    /// [`EsWifi::scan`].
     ///
     /// Do not drop the future: the reply stays in the module and corrupts the next command.
     pub async fn scan_channel(
         &self,
         channel: u8,
     ) -> Result<heapless::Vec<AccessPoint, MAX_ACCESS_POINTS>, SocketError> {
-        if !(1..=13).contains(&channel) {
+        if !(1..=11).contains(&channel) {
             return Err(SocketError::ReadError);
         }
         self.scan_on(Some(channel)).await
+    }
+
+    /// Scan the channels 1 to 11, one after the other, and return the 10 strongest access
+    /// points, each BSSID once. It takes about 3 s. Use it instead of [`EsWifi::scan`] when
+    /// many access points are in range (about 25): a plain scan can hang then, and a scan of
+    /// one channel is short. The channels 12 and 13 are not scanned.
+    ///
+    /// The adapter lock stays taken for the whole scan, so other sockets wait. The waits and
+    /// the errors are the same as for [`EsWifi::scan`]. The first error ends the scan. When the
+    /// module must be reset after a channel (also after the last one), the call returns
+    /// `ReadError`.
+    ///
+    /// Do not drop the future: the reply stays in the module and corrupts the next command.
+    pub async fn scan_all_channels(
+        &self,
+    ) -> Result<heapless::Vec<AccessPoint, MAX_ACCESS_POINTS>, SocketError> {
+        loop {
+            {
+                let mut adapter = self.lock().await;
+                if adapter.started {
+                    let mut all = heapless::Vec::new();
+                    for channel in 1..=11 {
+                        for ap in adapter.scan(Some(channel)).await? {
+                            parser::merge_access_point(&mut all, ap);
+                        }
+                        // A failed `F3=0` returns Ok, but the module resets: the list is short.
+                        if adapter.wedge {
+                            return Err(SocketError::ReadError);
+                        }
+                    }
+                    return Ok(all);
+                }
+            }
+            Timer::after(Duration::from_millis(100)).await;
+        }
     }
 
     async fn scan_on(

@@ -1873,13 +1873,105 @@ fn scan_channel_refuses_a_channel_out_of_range_and_sends_nothing() {
     // Not started: the check comes before the wait for the module.
     let wifi = EsWifi::new(Mock::default());
 
-    for channel in [0, 14] {
+    for channel in [0, 12, 14] {
         assert!(matches!(
             block_on(wifi.scan_channel(channel)),
             Err(SocketError::ReadError)
         ));
     }
     assert!(wifi_sent(&wifi).is_empty());
+}
+
+/// An `F0` reply with one row for each `(channel, id, rssi)`. The BSSID ends with `id`.
+fn f0_rows(rows: &[(u8, u8, i16)]) -> Vec<u8> {
+    let mut reply = b"\x0D\x0A".to_vec();
+    for (i, (ch, id, rssi)) in rows.iter().enumerate() {
+        let line = format!(
+            "#{i:03},\"net-{id}\",02:00:00:00:00:{id:02x},{rssi},300.0,Infrastructure,WPA2 AES,2.4GHz,{ch}\x0D\x0A"
+        );
+        reply.extend(line.as_bytes());
+    }
+    reply.extend(b"OK\x0D\x0A> ");
+    reply
+}
+
+/// The replies of 11 channel scans: `F3`, `F0`, `F3=0` each. `rows(ch)` gives the rows of `F0`.
+fn channel_replies(rows: impl Fn(u8) -> Vec<(u8, u8, i16)>) -> Vec<Vec<u8>> {
+    (1..=11)
+        .flat_map(|ch| [OK.to_vec(), f0_rows(&rows(ch)), OK.to_vec()])
+        .collect()
+}
+
+#[test]
+fn scan_all_channels_scans_channels_1_to_11_and_merges_the_rows() {
+    // Each reply has a row of its channel and a row of the next channel: the driver removes it.
+    let replies = channel_replies(|ch| vec![(ch, ch, -60), (ch + 1, 100 + ch, -20)]);
+    let wifi = started_wifi(&replies.iter().map(Vec::as_slice).collect::<Vec<_>>());
+
+    let aps = block_on(wifi.scan_all_channels()).unwrap();
+
+    assert_eq!(aps.len(), 10);
+    assert!(aps.iter().all(|ap| ap.rssi == -60 && ap.channel <= 11));
+    let sent = wifi_sent(&wifi);
+    assert_eq!(sent.len(), 33);
+    for ch in 1..=11 {
+        let i = (ch - 1) * 3;
+        // A command of an even length gets no LF from the bus: `F3=10` has none.
+        assert!(sent[i].starts_with(&format!("F3={ch}\x0D")));
+        assert_eq!(sent[i + 1..i + 3], ["F0\x0D\x0A", "F3=0\x0D\x0A"]);
+    }
+}
+
+#[test]
+fn scan_all_channels_keeps_the_10_strongest_of_all_channels() {
+    // 11 access points: the weakest is on channel 4.
+    let replies = channel_replies(|ch| vec![(ch, ch, if ch == 4 { -90 } else { -50 - ch as i16 })]);
+    let wifi = started_wifi(&replies.iter().map(Vec::as_slice).collect::<Vec<_>>());
+
+    let aps = block_on(wifi.scan_all_channels()).unwrap();
+
+    assert_eq!(aps.len(), 10);
+    assert!(!ssids(&aps).contains(&"net-4"));
+}
+
+#[test]
+fn scan_all_channels_stops_at_the_first_error() {
+    // Channel 3: `F0` gets ERROR. The filter is set back, and no channel 4 follows.
+    let wifi = started_wifi(&[OK, F0_REPLY, OK, OK, F0_REPLY, OK, OK, ERROR, OK]);
+
+    assert!(matches!(
+        block_on(wifi.scan_all_channels()),
+        Err(SocketError::ReadError)
+    ));
+    assert_eq!(wifi_sent(&wifi).len(), 9);
+}
+
+#[test]
+fn scan_all_channels_fails_when_the_filter_stays() {
+    // `F3=0` of channel 1 gets ERROR: the module resets, so the list is not complete.
+    let wifi = started_wifi(&[OK, F0_REPLY, ERROR]);
+
+    assert!(matches!(
+        block_on(wifi.scan_all_channels()),
+        Err(SocketError::ReadError)
+    ));
+    assert_eq!(wifi_sent(&wifi).len(), 3);
+    assert!(wifi.rejoin_pending.get());
+}
+
+#[test]
+fn merge_access_point_keeps_the_stronger_rssi_of_a_bssid() {
+    let ap = |id, rssi| {
+        crate::parser::f0_access_points(&f0_rows(&[(1, id, rssi)]), None).unwrap()[0].clone()
+    };
+    let mut aps = heapless::Vec::new();
+
+    crate::parser::merge_access_point(&mut aps, ap(1, -70));
+    crate::parser::merge_access_point(&mut aps, ap(1, -40));
+    crate::parser::merge_access_point(&mut aps, ap(1, -80));
+
+    assert_eq!(aps.len(), 1);
+    assert_eq!(aps[0].rssi, -40);
 }
 
 #[test]

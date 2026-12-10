@@ -92,11 +92,11 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     spawner.spawn(network_task(network).unwrap());
 
-    // Scan channel 6 for access points (commands F3 and F0). This works before the join. A
-    // scan of all channels hangs the module when about 25 access points are in range.
-    match network.scan_channel(6).await {
+    // Scan channels 1 to 11 one at a time (commands F3 and F0). This works before the join. A
+    // scan of all channels at once hangs the module when about 25 access points are in range.
+    match network.scan_all_channels().await {
         Ok(aps) => {
-            info!("Scan of channel 6: {} access points", aps.len());
+            info!("Scan: {} access points", aps.len());
             for ap in &aps {
                 info!(
                     "  {} {} dBm, channel {}, {}",

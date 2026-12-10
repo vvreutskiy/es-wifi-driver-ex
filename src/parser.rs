@@ -364,16 +364,39 @@ pub(crate) fn f0_access_points(
         if channel.is_some_and(|c| c != ap.channel) {
             continue;
         }
-        // When the list is full, the new access point replaces the weakest one if it is stronger.
-        if let Err(ap) = aps.push(ap)
-            && let Some(weakest) = aps.iter_mut().min_by_key(|a| a.rssi)
-            && ap.rssi > weakest.rssi
-        {
-            *weakest = ap;
-        }
+        push_strongest(&mut aps, ap);
     }
     // Lines but no access point: a reply in another format, not an empty scan.
     (any_ap || !any_line).then_some(aps)
+}
+
+/// Add `ap`. When the list is full, it replaces the weakest access point if it is stronger.
+pub(crate) fn push_strongest(
+    aps: &mut heapless::Vec<crate::AccessPoint, { crate::MAX_ACCESS_POINTS }>,
+    ap: crate::AccessPoint,
+) {
+    if let Err(ap) = aps.push(ap)
+        && let Some(weakest) = aps.iter_mut().min_by_key(|a| a.rssi)
+        && ap.rssi > weakest.rssi
+    {
+        *weakest = ap;
+    }
+}
+
+/// Add `ap` as `push_strongest` does, but a BSSID that is in the list keeps its stronger record.
+pub(crate) fn merge_access_point(
+    aps: &mut heapless::Vec<crate::AccessPoint, { crate::MAX_ACCESS_POINTS }>,
+    ap: crate::AccessPoint,
+) {
+    match aps.iter_mut().find(|a| a.bssid == ap.bssid) {
+        // The whole record: an access point that changed channel keeps its new channel.
+        Some(old) => {
+            if ap.rssi > old.rssi {
+                *old = ap;
+            }
+        }
+        None => push_strongest(aps, ap),
+    }
 }
 
 /// Parse one line of the `F0` reply. The SSID is quoted and can contain commas and quotes, so
