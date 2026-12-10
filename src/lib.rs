@@ -818,7 +818,8 @@ pub struct ApConfig<'a> {
     pub ssid: &'a str,
     /// The WPA2 key, 8 to 32 bytes, printable ASCII, no comma.
     pub key: &'a str,
-    /// 1 to 13. The station joins on this channel.
+    /// 1 to 11. The station joins on this channel. The module refuses 12 and 13 with the default
+    /// country `ww` (board), so the driver refuses them before any command.
     pub channel: u8,
 }
 
@@ -827,7 +828,7 @@ impl ApConfig<'_> {
         let text = |s: &str, len: core::ops::RangeInclusive<usize>| {
             len.contains(&s.len()) && s.bytes().all(|b| (0x20..0x7f).contains(&b) && b != b',')
         };
-        text(self.ssid, 1..=32) && text(self.key, 8..=32) && (1..=13).contains(&self.channel)
+        text(self.ssid, 1..=32) && text(self.key, 8..=32) && (1..=11).contains(&self.channel)
     }
 }
 

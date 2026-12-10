@@ -52,7 +52,7 @@ C3.5.2.7). Each section tells what we checked. The README has a short list.
 * To change to station mode, drop the `run_ap` future when no close is pending, then call `run`. `run` resets the module first.
 * The driver sends `MS=1`, so the module sends no station join message. The driver does not report stations. `AR` gives the connected stations, and `AA` is only the DHCP list.
 * `[TCP SVR] Accepted` messages come as before.
-* Limits: WPA2 only. The SSID is 1 to 32 bytes. The key is 8 to 32 bytes. The channel is 1 to 13. Only printable ASCII, and no comma: the module drops non-ASCII bytes of the SSID, gives an error for a comma in the SSID, and cuts a key at a comma without an error. `run_ap` returns `Join(InvalidApConfig)` for another value, and sends nothing.
+* Limits: WPA2 only. The SSID is 1 to 32 bytes. The key is 8 to 32 bytes. The channel is 1 to 11: with the default country `ww`, the module answers `ERROR` to `AC=12` and `AC=13` (board, firmware C3.5.2.7), so the driver refuses them. Only printable ASCII, and no comma: the module drops non-ASCII bytes of the SSID, gives an error for a comma in the SSID, and cuts a key at a comma without an error. `run_ap` returns `Join(InvalidApConfig)` for another value, and sends nothing.
 * `A?` shows the key in plain text. The driver never sends `A?`, and never logs the key. `ApConfig` has no `Debug`. The `A2` command string is cleared after the send (best effort: a copy made by a move usually stays, and a dropped future skips the clear).
 
 ## Scan and ping
@@ -118,6 +118,8 @@ Checked on the board with firmware C3.5.2.7:
 * `P7` (the request TCP loop) does not give more clients at the same time. `P5=1` and then `P7=1` before the first client stops the module until a reset. The driver does not use `P7`.
 * To serve several clients at the same time, call `listen` on different ports. At most 3 servers (TCP listeners and bound UDP sockets together). The 4th `listen` or bind returns `OpenError` and sends no command. With 4 servers, `S3` times out on all server sockets (board). The 4th slot works as a TCP client.
 * Two servers on the same port are not possible: the second `listen` returns `ListenError`.
+* The stop of a server with a connected client takes about 0.5 s (board, 9 of 9), so the 10 s stop limit is enough.
+* After 3 cycles of `listen`, `accept` and stop since the last module reset, `accept` never returns the client in the 4th cycle (board, 3 of 3 runs). See TODO.md.
 * A `listen` or bind future that is dropped while its commands run, and a stop of a dropped server with no reply in 10 s, reset the module. All sockets end.
 
 ## TLS limits

@@ -4205,14 +4205,14 @@ fn run_ap_takes_the_longest_ssid_and_key() {
         let wifi = EsWifi::new(Mock::default());
         feed(&wifi, &ap_replies(AD_UP));
 
-        assert!(within(200, wifi.run_ap(ApConfig { ssid: &ssid, key: &key, channel: 13 })).is_none());
+        assert!(within(200, wifi.run_ap(ApConfig { ssid: &ssid, key: &key, channel: 11 })).is_none());
 
         // An odd command is padded with a newline: 31 bytes give one, 32 do not.
         let pad = if n % 2 == 0 { "" } else { "\n" };
         let sent = wifi_sent(&wifi);
         assert_eq!(sent[3], format!("AS=0,{ssid}\r{pad}"));
         assert_eq!(sent[5], format!("A2={key}\r{pad}"));
-        assert_eq!(sent[6], "AC=13\r");
+        assert_eq!(sent[6], "AC=11\r");
     }
 }
 
@@ -4231,6 +4231,9 @@ fn run_ap_rejects_a_bad_config_and_sends_nothing() {
         ApConfig { key: "abcd,efgh", ..AP },
         ApConfig { key: "abcdefg\u{e9}", ..AP },
         ApConfig { channel: 0, ..AP },
+        // The module refuses 12 and 13 with the country `ww` (board).
+        ApConfig { channel: 12, ..AP },
+        ApConfig { channel: 13, ..AP },
         ApConfig { channel: 14, ..AP },
     ];
     for config in configs {
