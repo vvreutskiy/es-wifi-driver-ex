@@ -27,6 +27,10 @@ B-L475E-IOT01A. This crate is a fork of
 - Write timeout for each socket (command `PY`)
 - Logs with `defmt` or `log`
 
+> ⚠️ **Do not use TLS or MQTT if you can use another method.** The module can hang on a TLS
+> connect and after an MQTT broker failure, and only a module reset recovers it. A reset ends
+> all sockets. Read [Known limits](#known-limits) first.
+
 ## Status
 
 We tested all items in this table on a B-L475E-IOT01A board (module firmware C3.5.2.7).
