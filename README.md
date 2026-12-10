@@ -103,7 +103,7 @@ The examples are in `examples/`. Build them from the example directory, and run 
 
 | Example | What it does |
 |---|---|
-| `stm32l4-discovery-kit` | TCP client. It logs a scan, the MAC address, the network settings, a DNS lookup, a ping and the UTC time. Then it sends `MESSAGE` to `TARGET_HOST:TARGET_PORT`, checks the echo, and does this again each second. `UDP_PORT` adds a UDP echo check. `TLS_HOST` and `TLS_PORT` add a TLS echo check. `MQTT_HOST` adds an MQTT check. |
+| `stm32l4-discovery-kit` | TCP client. It logs a scan of channel 6, the MAC address, the network settings, a DNS lookup, a ping and the UTC time. Then it sends `MESSAGE` to `TARGET_HOST:TARGET_PORT`, checks the echo, and does this again each second. `UDP_PORT` adds a UDP echo check. `TLS_HOST` and `TLS_PORT` add a TLS echo check. `MQTT_HOST` adds an MQTT check. |
 | `stm32l4-discovery-kit-server` | TCP echo server on `LISTEN_PORT`. With `AP_SSID`, the board is a WPA2 access point at 192.168.10.1. |
 
 ```sh
